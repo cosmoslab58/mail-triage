@@ -28,6 +28,9 @@ what is sitting in each account's spam folder. Off unless `actions:` is configur
     POST /move {"account", "msgid", "to": "inbox"|"later"|"spam"}
                                    410 if the message has left all three; it is marked gone
 
+    Read-only views of the sorter's records (POST /records, GET /records/search, /senders,
+    /event-links, /stats): see reads.py. A front end uses these instead of opening triage.db.
+
 A move is recorded as a correction (`corrected` = the tier it moved to), the same signal as
 moving the message by hand, so the classifier learns from it. A message rescued from spam is
 recorded before it lands in the inbox, so the watcher does not sort it all over again.
@@ -56,6 +59,7 @@ from urllib.parse import parse_qs, urlparse
 
 from imapclient.imapclient import ALL, JUNK, SENT
 
+import reads
 import unsubscribe as unsub
 
 # The running triage module, handed over by start(). triage.py runs as __main__, so
@@ -619,6 +623,14 @@ def unsubscribe(account, sender, connect=None, post=None, send=None):
     return {"ok": True, "method": method, "detail": detail, **out}
 
 
+def span(qs, default, most=365):
+    """?days= as 1-most, for the read views; anything else is a 400."""
+    try:
+        return min(max(int(qs.get("days", [default])[0]), 1), most)
+    except ValueError:
+        raise ActionError(400, "days must be a number") from None
+
+
 def days(qs, default):
     """?days= as 1-90; anything else is a 400, not a dropped connection."""
     try:
@@ -652,6 +664,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, fn())
         except ActionError as e:
             return self._send(e.status, {"error": str(e)})
+        except reads.BadRequest as e:
+            return self._send(400, {"error": str(e)})
         except Exception as e:
             log.exception("action failed")
             return self._send(500, {"error": f"{type(e).__name__}: {e}"})
@@ -688,6 +702,14 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 return self._send(400, {"error": "hours must be a number"})
             return self._handle(lambda: important(hours))
+        if url.path == "/records/search":
+            return self._handle(lambda: reads.search(qs.get("q", [""])[0], span(qs, 30)))
+        if url.path == "/senders":
+            return self._handle(lambda: reads.senders(span(qs, 60)))
+        if url.path == "/event-links":
+            return self._handle(reads.event_links)
+        if url.path == "/stats":
+            return self._handle(lambda: reads.stats(qs.get("since", [""])[0]))
         if url.path == "/message":
             account, msgid = qs.get("account", [""])[0], qs.get("msgid", [""])[0]
             if not (account and msgid):
@@ -697,7 +719,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urlparse(self.path).path
-        if path not in ("/move", "/seen", "/unsubscribe"):
+        if path not in ("/move", "/seen", "/unsubscribe", "/records"):
             return self._send(404, {"error": "not found"})
 
         def run():
@@ -708,6 +730,8 @@ class Handler(BaseHTTPRequestHandler):
                 body = json.loads(self.rfile.read(size) or b"{}")
             except ValueError:
                 raise ActionError(400, "body must be JSON")
+            if path == "/records":
+                return reads.records(body.get("msgids"))
             if path == "/unsubscribe":
                 return unsubscribe(str(body.get("account", "")), body.get("sender"))
             if path == "/seen":
@@ -724,7 +748,7 @@ class Handler(BaseHTTPRequestHandler):
 def start(cfg, triage_module):
     """Start the API in a daemon thread if configured; returns the server or None."""
     global triage
-    triage = triage_module
+    triage = reads.triage = triage_module
     if not cfg:
         return None
     token = os.environ.get(cfg.get("token_env", "TRIAGE_ACTIONS_TOKEN"), "")
