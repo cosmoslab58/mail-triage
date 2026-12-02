@@ -15,8 +15,8 @@ what is sitting in each account's spam folder. Off unless `actions:` is configur
                                    folder (config `folders`), each item naming its `topic`
     GET  /important?hours=24        {"items": [{"account", "msgid", "sender_name", "subject", "summary", "tier",
                                     "emergency", "seen", "date"}], "errors": {account: message}}
-                                   now/today mail still in the inbox that has NO to-do (the
-                                   secretary's), newest first: what a morning brief should mention
+                                   now/today mail still in the inbox, newest first: what a
+                                   morning brief should mention
     GET  /message?account=&msgid=[&read=1]
                                    {"account", "msgid", "folder", "from", "to", "cc", "date", "subject",
                                     "text", "link", "seen"}; peeked, unless read=1 marks it read
@@ -446,19 +446,13 @@ def _crm_boxes(folder, items, days, errors):
 
 
 def important(hours=24, folder_fn=None):
-    """now/today mail from the last `hours` that is still in an inbox and has no to-do: the
-    important mail a to-do list alone would miss. Phishing, mail moved to Later or Spam, and
-    mail that left the inbox are left out; `seen` comes from the inbox itself."""
+    """now/today mail from the last `hours` that is still in an inbox. Phishing, mail moved to
+    Later or Spam, and mail that left the inbox are left out; `seen` comes from the inbox itself."""
     cutoff = (triage.now() - dt.timedelta(hours=hours)).isoformat()
     rows = triage.q("""SELECT account, msgid, ts, sender_name, sender, subject, tier, summary, emergency
                        FROM messages WHERE tier IN ('now','today') AND COALESCE(phishing,0)=0
                        AND gone_at IS NULL AND (corrected IS NULL OR corrected IN ('now','today'))
                        AND ts >= ? ORDER BY ts DESC""", cutoff)
-    has_todo = set()
-    if triage.q("SELECT name FROM sqlite_master WHERE type='table' AND name='dav'"):
-        for account, msgids in triage.q("SELECT account, COALESCE(msgids, msgid) FROM dav WHERE kind='todo'"):
-            has_todo |= {(account, m) for m in (msgids or "").split()}
-    rows = [r for r in rows if (r[0], r[1]) not in has_todo]
     if not rows:
         return {"items": [], "errors": {}}
     inbox = (folder_fn or list_folder)("inbox", max(1, -(-hours // 24)) + 1)

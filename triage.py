@@ -14,7 +14,6 @@ Usage:
   triage.py try <account> [N]         classify the last N INBOX messages and print, no side effects
   triage.py digest [daily|weekly]     send a digest now
   triage.py contacts                  refresh the known-correspondents list from Sent folders + address book
-  triage.py backfill [DAYS]           to-dos/events for unread now/today mail already in INBOX (caldav)
 """
 import datetime as dt
 import hashlib
@@ -403,7 +402,7 @@ def classify(account, m, known, reply_to_me):
             f"{owner} has emailed this sender before: {known}\n"
             f"This replies to a thread {owner} wrote in: {reply_to_me}\n"
             f"Authentication-Results: {m['auth'] or '-'}\n"
-            + (f"{secretary.prompt_context(account)}\n" if secretary.enabled() else "") + "\n"
+            + "\n"
             f"<email>\n{m['body'] or '(no text body)'}\n</email>")
     out = LLM.classify(system, user, schema())
     if out.get("tier") not in TIERS:
@@ -461,7 +460,6 @@ class Account(threading.Thread):
         self.alerted = False
         self.last_corrections = 0
         self.last_contacts = 0
-        self.last_replies = 0
         self.seen_at = 0.0   # when process_new last found new mail (move_after counts from here)
         self.unfiled = {}    # msgid -> (tier, folder): pushed and recorded, but the connection dropped before the move/flag
 
@@ -568,7 +566,7 @@ class Account(threading.Thread):
         dest = topic_folder(m) or (out.get("folder") if out.get("folder") in (CFG.get("folders") or {}) else None)
         if dest and out["tier"] == "now" and not out.get("emergency") \
                 and (CFG.get("folders") or {})[dest].get("quiet"):
-            # a quiet topic never rings the phone: filed as "today", still a to-do (2026-11-02)
+            # a quiet topic never rings the phone: filed as "today" (2026-11-02)
             out["tier"] = "today"
             out["reason"] += f" (quiet: {dest})"
         cap_emergency(out)
@@ -589,9 +587,9 @@ class Account(threading.Thread):
           notified, 0, int(out.get("emergency", False)))
         log.info("%-5s %-28s %s | %s", tier.upper(), m["sender"][:28], m["subject"][:60], out["reason"])
         try:
-            secretary.record(self.spec, m, out, tier)
+            secretary.record(self.spec, m, out)
         except Exception:
-            log.exception("could not queue to-do/events for %s", m["msgid"])
+            log.exception("could not queue events for %s", m["msgid"])
         self.file(c, uid, m["msgid"], tier, dest)
 
     def file(self, c, uid, msgid, tier, dest, again=True):
@@ -677,11 +675,6 @@ class Account(threading.Thread):
                 c.idle_check(timeout=240)
                 c.idle_done()
                 self.process_new(c)
-                secretary.mark_read(self.user, self.move, c)
-                if time.time() - self.last_replies > secretary.POLL:
-                    secretary.check_replies(self.user, c)
-                    self.last_replies = time.time()
-                    c.select_folder("INBOX")
                 if time.time() - self.last_corrections > 900:
                     self.scan_corrections(c)
                     c.select_folder("INBOX")
@@ -739,7 +732,7 @@ def record_failure(account, uid, raw, err):
 def push_now(account, m, out):
     """Tapping the push opens notify.open_url (a page that shows the message, filled with
     {account} and {msgid}), else the message where the webmail can find it, else
-    notify.click_url (e.g. a to-do list or dashboard)."""
+    notify.click_url (e.g. a dashboard)."""
     spec = next((a for a in CFG["accounts"] if a["user"] == account), {})
     cfg, msgid = CFG.get("notify") or {}, m.get("msgid", "")
     url = None
@@ -768,11 +761,6 @@ def daily_digest():
     parts = [line(r) for r in today] or ["_Nothing needs you today._"]
     verb = "would have filed (shadow mode)" if CFG["shadow"] else "filed"
     parts.append(f"\n{pushed} already pushed · {later} {verb} to {CFG['later_folder']}")
-    if secretary.enabled():
-        n, oldest = secretary.open_todos()
-        if n:
-            age = (now().date() - dt.date.fromisoformat(oldest[:10])).days
-            parts.append(f"{n} open to-do{'s' if n != 1 else ''}" + (f", oldest {age} days" if age > 1 else ""))
     NOTIFY.send(f"📥 Today: {len(today)} to look at", "\n".join(parts), CFG["digest_level"])
     q("UPDATE messages SET digested=1 WHERE digested=0 AND ts > ?", since)
 
@@ -908,38 +896,6 @@ def cmd_try(user, n=10):
     c.logout()
 
 
-def cmd_backfill(days=14):
-    """Re-read unread now/today mail still in INBOX and queue its to-dos and events. Tiers
-    are left as they were; only the new fields are used."""
-    if not secretary.enabled():
-        raise SystemExit("backfill needs caldav: in the config")
-    since = (now() - dt.timedelta(days=int(days))).isoformat()
-    for spec in CFG["accounts"]:
-        rows = dict(q("""SELECT msgid, COALESCE(corrected, tier) FROM messages m WHERE account=? AND ts > ?
-                         AND gone_at IS NULL AND COALESCE(corrected, tier) IN ('now','today')
-                         AND NOT EXISTS (SELECT 1 FROM dav d WHERE d.account=m.account AND d.msgid=m.msgid)""",
-                      spec["user"], since))
-        if not rows:
-            continue
-        c = Account(spec).connect()
-        c.select_folder("INBOX", readonly=True)
-        for msgid, tier in rows.items():
-            uids = c.search(["UNSEEN", "HEADER", "Message-ID", msgid])
-            if not uids:
-                continue
-            raw = c.fetch(uids[:1], ["BODY.PEEK[]<0.300000>"])[uids[0]]
-            raw = next(v for k, v in raw.items() if k.startswith(b"BODY["))
-            m = describe(raw, CFG["body_chars"])
-            known = bool(q("SELECT 1 FROM contacts WHERE addr=?", m["sender"]))
-            reply = any(q("SELECT 1 FROM sent_ids WHERE msgid=?", r) for r in m["refs"])
-            out = classify(spec["user"], m, known, reply)
-            secretary.record(spec, {**m, "msgid": msgid}, out, tier)
-            print(f"{tier:5} {m['subject'][:50]:50} todo={out.get('todo')!r} events={len(out.get('events') or [])}",
-                  flush=True)
-        c.logout()
-    secretary.push()
-
-
 def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(threadName)s %(levelname)s %(message)s")
     here = Path(__file__).resolve().parent
@@ -955,8 +911,6 @@ def main():
             a.refresh_contacts(c)
             c.logout()
         return None
-    if cmd == "backfill":
-        return cmd_backfill(*sys.argv[2:])
     if cmd == "digest":
         return weekly_digest() if sys.argv[2:] == ["weekly"] else daily_digest()
     if cmd != "run":

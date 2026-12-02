@@ -22,30 +22,21 @@ It works with any IMAP mailbox (Gmail, Fastmail, iCloud, Purelymail, your own se
   - Someone you have written to in the last two years, or a reply in a thread you wrote in, is never filed to `Later` (unless you have corrected that sender yourself).
   - Suspected phishing is never pushed.
   - At most 2 emergencies an hour (`emergency_per_hour`) ring at top priority; any more go out as ordinary urgent pushes, never dropped.
-  - A to-do is only closed, or an event cancelled, by mail in the same conversation or from the same sender. A look-alike title from anyone else can never make one disappear.
+  - An event is only cancelled by mail in the same conversation or from the same sender. A look-alike title from anyone else can never make one disappear.
   - If the model fails, the email stays in the inbox and is listed in the digest. Three failures in a row (an expired key, no credit) and the dead-man switch reports down until an email is sorted again.
   - An urgent push that cannot be delivered is tried again after 2, 10 and 30 minutes.
   - A mailbox that refuses the password is reported once and retried after 1 hour, doubling to 12, never every few minutes.
-- **Topic folders (optional):** `folders` files mail about one subject (a club, a side business) in its own folder instead of `Later`, matched by domain (List-ID or any address on the message) or a subject word, or by the model when the folder has an `about` line and nothing on the message names the topic. That mail is still sorted by the model, so urgent items still push and become to-dos; only "now" mail stays in the inbox. Add `quiet: true` and the topic never pushes: its "now" mail is filed as "today" and still becomes a to-do (a real emergency still rings). One rule per topic, not a filter per sender.
+- **Topic folders (optional):** `folders` files mail about one subject (a club, a side business) in its own folder instead of `Later`, matched by domain (List-ID or any address on the message) or a subject word, or by the model when the folder has an `about` line and nothing on the message names the topic. That mail is still sorted by the model, so urgent items still push; only "now" mail stays in the inbox. Add `quiet: true` and the topic never pushes: its "now" mail is filed as "today" (a real emergency still rings). One rule per topic, not a filter per sender.
 - **Learning:** every 15 minutes it compares where its recent decisions are now. This reads Message-IDs only: no content, no model call.
 - **Dead-man switch (optional):** it pings Uptime Kuma, healthchecks.io or a Gatus external endpoint every minute, and only while every account is healthy. If it goes quiet, your monitor alerts you.
 
-## To-dos and calendar (optional)
+## Calendar (optional)
 
-Give it a CalDAV server (`caldav:` in the config) and it also acts as a secretary:
+Give it a CalDAV server (`caldav:` in the config) and dates in your mail land on your calendar:
 
-- A "now" or "today" email that asks you to do something becomes a **to-do**, due on the deadline the email gives (or today). "Now" ones are top priority. Gmail to-dos link to the message.
-- **One conversation, one to-do:** a new message in the same thread updates its to-do instead of adding another. A to-do that only needs a reply closes itself once your reply is in Sent.
-- A to-do with a deadline from the email gets a reminder at 9:00 that day.
-- An appointment, booking, flight or meeting in any email becomes a **calendar event**. Repeats of the same booking (confirmation, reminder) are merged, past dates are skipped, and a later email that moves or cancels it moves or deletes the event.
+- An appointment, booking, flight or meeting in any email becomes a **calendar event**. Repeats of the same booking (confirmation, reminder) are merged, past dates are skipped, and a later email that moves or cancels it moves or deletes the event. Gmail events link to the message.
 - If the CalDAV server stays unreachable for an hour, the dead-man ping reports down.
 - Give it `contacts_url` (a CardDAV address book) and every email address in it counts as someone you know, the same as people you have written to.
-- **Tick a to-do off** (or delete it) in any CalDAV app (Tasks.org, Thunderbird, Apple Reminders, DAVx5 + any Android app) and the email is marked read.
-- **Move the email to `Later`, or delete it**, and the to-do closes itself. Reading the email does not: a read-and-forgotten email is exactly what the list is for.
-- The daily digest says how many to-dos are still open.
-- `triage.py backfill [DAYS]` creates to-dos and events for unread "now"/"today" mail already in your inbox (default 14 days).
-
-Accounts with `move: false` are never touched; their to-dos just close.
 
 ## Quick start
 
@@ -86,7 +77,7 @@ Only the SDK you use is imported. With a hosted provider, each email's sender, s
 
 On Android, give each Gotify or ntfy priority its own notification channel: High rings, Normal makes a sound, Low is silent.
 
-If you track mail through the to-do list (or just want urgent pushes and nothing else), set `digest_time: null`: no daily digest, no weekly roll-up. "Today" mail still waits in your inbox.
+If you just want urgent pushes and nothing else, set `digest_time: null`: no daily digest, no weekly roll-up. "Today" mail still waits in your inbox.
 
 ## Switching from filters
 
@@ -102,7 +93,6 @@ venv/bin/python fold_folders.py you@gmail.com Newsletters Bulk Shopping --apply
 ```
 triage.py run                      the service
 triage.py try ACCOUNT [N]          classify the last N inbox messages, print only
-triage.py backfill [DAYS]          to-dos/events for unread now/today mail (needs caldav:)
 triage.py digest [daily|weekly]    send a digest now
 triage.py contacts                 rebuild the known-correspondents list from Sent folders (+ the address book, if `contacts_url` is set)
 ```
