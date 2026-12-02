@@ -472,3 +472,41 @@ def test_a_full_mail_server_answers_busy_instead_of_hanging(ax, monkeypatch):
         assert e.value.status == 503
     finally:
         slot.release()
+
+
+def test_inbox_with_topics_adds_now_and_today_mail_from_topic_folders(ax, monkeypatch):
+    """2026-12-02 (the Mail app): mail the sorter filed into a topic folder (DRSCCA) still needs the
+    owner when it is now/today, so the inbox view with topics=1 lists it, naming its topic. Later and
+    spam never include topic folders; later-rated topic mail stays out."""
+    ax.CFG["folders"] = {"DRSCCA": {"domains": ["drscca.org"]}}
+    ax.CFG["accounts"][:] = [{"user": "a@x.com"}, {"user": "ro@x.com", "move": False}]
+    for msgid, tier in (("<club@1>", "today"), ("<digest@1>", "later"), ("<in@1>", "today")):
+        ax.q("INSERT INTO messages (account,msgid,ts,sender,subject,tier) VALUES (?,?,?,?,?,?)",
+             "a@x.com", msgid, ax.now().isoformat(), "s@drscca.org", "s", tier)
+    boxes = {}
+
+    def connect_for(user):
+        return boxes.setdefault(user, FakeIMAP({"INBOX": {1: raw("<in@1>")}, "Later": {},
+                                                "DRSCCA": {3: raw("<club@1>"), 4: raw("<digest@1>")}}
+                                               if user == "a@x.com" else {"INBOX": {}, "Later": {}}))
+    real = actions.listing
+    monkeypatch.setattr(actions, "listing", lambda spec, folder, days, connect=None:
+                        real(spec, folder, days, connect=lambda: connect_for(spec["user"])))
+    out = actions.list_folder("inbox", 14, topics=True)
+    assert {m["msgid"]: m.get("topic") for m in out["items"]} == {"<in@1>": None, "<club@1>": "DRSCCA"}
+    assert out["topics"] == ["DRSCCA"] and not out["errors"]
+    assert {m["msgid"] for m in actions.list_folder("inbox", 14)["items"]} == {"<in@1>"}
+    assert {m["msgid"] for m in actions.list_folder("later", 14)["items"]} == set()
+
+
+def test_a_message_in_a_topic_folder_can_be_read_and_moved(ax):
+    ax.CFG["folders"] = {"DRSCCA": {}}
+    ax.q("INSERT INTO messages (account,msgid,ts,sender,subject,tier) VALUES (?,?,?,?,?,?)",
+         "a@x.com", "<club@1>", "2026-12-02", "s@drscca.org", "s", "today")
+    imap = FakeIMAP({"INBOX": {}, "Later": {}, "DRSCCA": {3: raw("<club@1>")}, "[Gmail]/Spam": {}})
+    assert actions.set_seen("a@x.com", ["<club@1>"], True, where="inbox", connect=lambda: imap)["changed"] == 1
+    assert imap.seen == {("DRSCCA", 3)}
+    out = actions.move("a@x.com", "<club@1>", "later", connect=lambda: imap)
+    assert out["moved_from"] == "DRSCCA" and imap.moves == [("DRSCCA", "Later")]
+    with pytest.raises(actions.ActionError):
+        actions.move("a@x.com", "<club@1>", "DRSCCA", connect=lambda: imap)   # never a move target

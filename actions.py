@@ -7,9 +7,12 @@ what is sitting in each account's spam folder. Off unless `actions:` is configur
 
     GET  /accounts                 [{"user", "move"}]
     GET  /spam?days=30             [{"account", "msgid", "sender", "sender_name", "subject", "date"}]
-    GET  /folder?name=inbox|later&days=14
+    GET  /folder?name=inbox|later&days=14[&topics=1]
                                    {"items": [{"account", "msgid", "sender", "sender_name", "subject",
-                                    "date", "seen"}], "errors": {account: message}}, newest first
+                                    "date", "seen"[, "topic"]}], "errors": {account: message},
+                                    "topics": [the topic folders]}, newest first. topics=1 with
+                                   name=inbox adds the now/today mail the sorter filed into a topic
+                                   folder (config `folders`), each item naming its `topic`
     GET  /important?hours=24        {"items": [{"account", "msgid", "sender_name", "subject", "summary", "tier",
                                     "emergency", "seen", "date"}], "errors": {account: message}}
                                    now/today mail still in the inbox that has NO to-do (the
@@ -191,6 +194,8 @@ def folder_for(c, dest):
         return "INBOX"
     if dest == "later":
         return triage.CFG["later_folder"]
+    if dest in triage.extra_folders():   # a topic folder (config `folders`): listing only, never a move target
+        return dest
     return junk_folder(c)
 
 
@@ -387,21 +392,35 @@ def spam_for(spec, days, connect=None):
     return listing(spec, "spam", days, connect)
 
 
-def list_folder(folder, days=30):
-    """Every account's folder at once; an account that fails is reported, not fatal."""
+def list_folder(folder, days=30, topics=False):
+    """Every account's folder at once; an account that fails is reported, not fatal. With
+    `topics` the inbox also holds the now/today mail filed into topic folders (each item names
+    its `topic`): what needs the owner, wherever the sorter put it. Later and spam never do."""
     accounts = triage.CFG["accounts"]
-    with ThreadPoolExecutor(max_workers=len(accounts) or 1) as pool:
-        futures = {pool.submit(listing, a, folder, days): a["user"] for a in accounts}
+    jobs = [(a, folder, None) for a in accounts]
+    if topics and folder == "inbox":
+        jobs += [(a, t, t) for a in accounts if a.get("move", True) is not False for t in triage.extra_folders()]
+    with ThreadPoolExecutor(max_workers=len(jobs) or 1) as pool:
+        futures = {pool.submit(listing, a, f, days): (a["user"], topic) for a, f, topic in jobs}
     items, errors = [], {}
-    for f, user in futures.items():
+    for f, (user, topic) in futures.items():
         try:
-            items += f.result()
+            got = f.result()
         except Exception as e:
             errors[user] = f"{type(e).__name__}: {e}"
+            continue
+        if topic:
+            got = [dict(m, topic=topic) for m in got if _sorted_tier(user, m["msgid"]) in ("now", "today")]
+        items += got
     if folder in ("inbox", "later"):
         items = _crm_boxes(folder, items, days, errors)
     items.sort(key=lambda m: m["date"], reverse=True)
-    return {"items": items, "errors": errors}
+    return {"items": items, "errors": errors, "topics": triage.extra_folders()}
+
+
+def _sorted_tier(account, msgid):
+    row = triage.q("SELECT COALESCE(corrected, tier) FROM messages WHERE account=? AND msgid=?", account, msgid)
+    return row[0][0] if row else None
 
 
 def _sorted_later(account, msgid):
@@ -655,7 +674,7 @@ class Handler(BaseHTTPRequestHandler):
             name = qs.get("name", [""])[0]
             if name not in DESTS:
                 return self._send(400, {"error": f"name must be one of {', '.join(DESTS)}"})
-            return self._handle(lambda: list_folder(name, days(qs, 14)))
+            return self._handle(lambda: list_folder(name, days(qs, 14), topics=qs.get("topics", [""])[0] == "1"))
         if url.path == "/search":
             # after/before (YYYY-MM-DD) or days back; oldest=1 lists the earliest matches first
             try:
