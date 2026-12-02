@@ -28,8 +28,9 @@ what is sitting in each account's spam folder. Off unless `actions:` is configur
     POST /move {"account", "msgid", "to": "inbox"|"later"|"spam"}
                                    410 if the message has left all three; it is marked gone
 
-    GET  /changes?since=&wait=50   {"token"}: held until something changes (changes.py), so a
-                                   front end re-lists a folder only when there is news
+    GET  /changes?since=&wait=50   {"token", "accounts"}: held until something changes
+                                   (changes.py), so a front end re-lists a folder only when there
+                                   is news; accounts: those changed since `since` (null: unknown)
 
     Read-only views of the sorter's records (POST /records, GET /records/search, /senders,
     /event-links, /stats): see reads.py. A front end uses these instead of opening triage.db.
@@ -719,7 +720,7 @@ class Handler(BaseHTTPRequestHandler):
                 wait_s = float(qs.get("wait", ["0"])[0])
             except ValueError:
                 return self._send(400, {"error": "wait must be a number"})
-            return self._handle(lambda: {"token": changes.wait(qs.get("since", [""])[0], wait_s)})
+            return self._handle(lambda: changes.changes(qs.get("since", [""])[0], wait_s))
         if url.path == "/message":
             account, msgid = qs.get("account", [""])[0], qs.get("msgid", [""])[0]
             if not (account and msgid):
@@ -745,7 +746,8 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 return act(body)
             finally:
-                changes.bump()   # even a failed action may have moved something
+                # even a failed action may have moved something
+                changes.bump(str(body.get("account") or "") or None if isinstance(body, dict) else None)
 
         def act(body):
             if path == "/unsubscribe":

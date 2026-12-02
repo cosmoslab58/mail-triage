@@ -70,6 +70,30 @@ OPS = None
 _db = None
 _lock = threading.Lock()
 LAST_OK = {}             # account -> time of its last completed IMAP cycle (dead-man input)
+# One IMAP connection per account, held: IDLE is re-issued every IDLE_S (Gmail drops an IDLE after
+# ~29 min, not the connection), and only news (EXISTS, EXPUNGE, FETCH) leads to work. Until
+# 2026-12-02 each account logged in again every 25 min and searched INBOX after every IDLE.
+IDLE_S = 240
+SAFETY_S = 900          # process_new at least this often, news or not (a missed IDLE response)
+CORRECTIONS_AFTER_S = 60    # corrections are read this long after news (a burst of moves: once)
+CORRECTIONS_EVERY_S = 3600  # and at least this often
+RECONNECT_S = 24 * 3600     # a fresh login once a day, in case a server keeps a stale session
+_book = {"at": 0.0, "emails": set()}   # the address book, read once a day for every account
+_book_lock = threading.Lock()
+
+
+def address_book():
+    """secretary.contact_emails(), shared by every account and read at most once a day."""
+    with _book_lock:
+        if time.time() - _book["at"] > 86400:
+            _book["emails"], _book["at"] = secretary.contact_emails(), time.time()
+        return set(_book["emails"])
+
+
+def news_in(responses):
+    """IDLE responses that say the mailbox changed ((n, b"EXISTS"), EXPUNGE, FETCH, RECENT); a
+    server's keepalive (b"OK", b"Still here") is not news."""
+    return [r for r in responses or [] if isinstance(r, tuple) and r and isinstance(r[0], int)]
 STARTED = time.time()
 DROPPED = (OSError, IMAPClientAbortError)   # the IMAP connection died: retry the message, do not record a failure
 LLM_FAILS_DOWN = 3       # this many classifier failures in a row and the dead-man reports down
@@ -463,24 +487,33 @@ class Account(threading.Thread):
         self.last_contacts = 0
         self.seen_at = 0.0   # when process_new last found new mail (move_after counts from here)
         self.unfiled = {}    # msgid -> (tier, folder): pushed and recorded, but the connection dropped before the move/flag
+        self.exists = {}     # folder -> it exists (this connection's answers; a LIST per folder once)
+        self.corrections_due = None   # time to read corrections, set by news
 
     def connect(self):
         c = IMAPClient(self.host, port=self.port, ssl=True, timeout=90)
         c.login(self.user, self.password)
+        self.exists = {}
         return c
+
+    def folder_exists(self, c, folder):
+        if folder not in self.exists:
+            self.exists[folder] = c.folder_exists(folder)
+        return self.exists[folder]
 
     # -- Later folder + contacts --------------------------------------------
     def ensure_later(self, c, folder=None):
         folder = folder or self.later
-        if not c.folder_exists(folder):
+        if not self.folder_exists(c, folder):
             c.create_folder(folder)
+            self.exists[folder] = True
             c.subscribe_folder(folder)   # unsubscribed folders are invisible in most clients
             log.info("created and subscribed folder %s", folder)
 
     def refresh_contacts(self, c):
         addrs, ids = set(), set()
         try:
-            addrs |= secretary.contact_emails()
+            addrs |= address_book()
         except Exception as e:
             log.warning("address book not read: %s", e)
         sent = c.find_special_folder(SENT)
@@ -622,7 +655,7 @@ class Account(threading.Thread):
     # -- corrections ----------------------------------------------------------
     def ids_since(self, c, folder, days=21):
         """Message-IDs only: no subjects, no bodies, no model call."""
-        if not c.folder_exists(folder):
+        if not self.folder_exists(c, folder):
             return set()
         c.select_folder(folder, readonly=True)
         uids = c.search(["SINCE", now().date() - dt.timedelta(days=days)])
@@ -634,7 +667,8 @@ class Account(threading.Thread):
 
     def scan_corrections(self, c):
         inbox, later = self.ids_since(c, "INBOX"), self.ids_since(c, self.later)
-        filed = set().union(*(self.ids_since(c, f) for f in extra_folders()))
+        # the sorter files nothing in a move: false account, so its topic folders are not read
+        filed = set().union(*(self.ids_since(c, f) for f in extra_folders())) if self.move else set()
         cutoff = (now() - dt.timedelta(days=21)).isoformat()
         for msgid, tier, applied in q("""SELECT msgid, tier, applied FROM messages WHERE account=?
                                          AND corrected IS NULL AND ts > ?""", self.user, cutoff):
@@ -648,6 +682,7 @@ class Account(threading.Thread):
             log.info("correction learned: %s %s -> %s", msgid, tier, fix)
         self.mark_gone(inbox | later | filed, cutoff)   # filed list mail is not gone
         self.last_corrections = time.time()
+        self.corrections_due = None
 
     def mark_gone(self, present, cutoff):
         """Record which messages have left INBOX and Later (deleted or archived in a mail
@@ -670,24 +705,41 @@ class Account(threading.Thread):
             self.process_new(c)
             self.failing_since = None
             LAST_OK[self.user] = time.time()
-            started = time.time()
-            while time.time() - started < 25 * 60:   # Gmail drops IDLE at ~29 min
-                c.idle()
-                news = c.idle_check(timeout=240)
-                c.idle_done()
-                self.process_new(c)
-                if news:   # after filing, so a front end that looks now sees where it went
-                    changes.bump()
-                if time.time() - self.last_corrections > 900:
-                    self.scan_corrections(c)
-                    c.select_folder("INBOX")
-                LAST_OK[self.user] = time.time()
-                (DATA / "heartbeat").write_text(now().isoformat())
+            started = self.checked_at = time.time()
+            while time.time() - started < RECONNECT_S:
+                self.cycle(c)
         finally:
             try:
                 c.logout()
             except Exception:
                 pass
+
+    checked_at = 0.0   # when process_new last ran
+
+    def cycle(self, c):
+        """One IDLE round: wait up to IDLE_S; on news file it, tell front ends (changes) and plan a
+        corrections read; otherwise only the safety and hourly reads when they are due."""
+        c.idle()
+        responses = c.idle_check(timeout=IDLE_S)
+        _, more = c.idle_done()
+        news = news_in(list(responses or []) + list(more or []))
+        now_s = time.time()
+        if news or now_s - self.checked_at >= SAFETY_S:
+            self.process_new(c)
+            self.checked_at = now_s
+        if news:
+            self.corrections_due = min(self.corrections_due or now_s + CORRECTIONS_AFTER_S, now_s + CORRECTIONS_AFTER_S)
+        due = self.corrections_due is not None and now_s >= self.corrections_due
+        if due or now_s - self.last_corrections > CORRECTIONS_EVERY_S:
+            self.scan_corrections(c)
+            c.select_folder("INBOX")
+        if time.time() - self.last_contacts > 86400:
+            self.refresh_contacts(c)
+            c.select_folder("INBOX")
+        if news:   # after filing, so a front end that looks now sees where it went
+            changes.bump(self.user)
+        LAST_OK[self.user] = time.time()
+        (DATA / "heartbeat").write_text(now().isoformat())
 
     def run(self):
         backoff, login_backoff = 30, LOGIN_BACKOFF[0]

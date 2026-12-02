@@ -36,3 +36,16 @@ def test_changes_over_http_and_actions_move_the_token(env, monkeypatch):
         assert got["token"] != t
     finally:
         server.shutdown()
+
+
+def test_changes_name_the_accounts_since_a_token_of_this_start():
+    t = changes.token()
+    changes.bump("a@x.com")
+    changes.bump("b@x.com")
+    changes.bump("a@x.com")
+    got = changes.changes(t, 0)
+    assert got["accounts"] == ["a@x.com", "b@x.com"]
+    assert changes.changes("an older start-3", 0)["accounts"] is None     # unknown: every account
+    t = changes.token()
+    changes.bump()                                                         # an action with no account
+    assert changes.changes(t, 0)["accounts"] is None

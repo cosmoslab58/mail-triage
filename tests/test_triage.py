@@ -327,3 +327,58 @@ def test_the_emergency_cap_counts_only_the_last_hour(env):
     old = (triage.now() - triage.dt.timedelta(minutes=61)).isoformat()
     triage.q("INSERT INTO messages (account, msgid, ts, tier, emergency) VALUES ('a@x.com', '<old@x>', ?, 'now', 1)", old)
     assert triage.cap_emergency({"tier": "now", "reason": "r", "emergency": True})["emergency"]
+
+
+def test_idle_works_only_on_news_and_reads_corrections_after_it(env, monkeypatch):
+    triage = env[0]
+    import changes
+    a = triage.Account({"user": "a@x.com", "host": "h", "password_env": "P"})
+    calls = []
+    monkeypatch.setattr(a, "process_new", lambda c: calls.append("new"))
+    monkeypatch.setattr(a, "scan_corrections", lambda c: (calls.append("corr"), setattr(a, "corrections_due", None),
+                                                          setattr(a, "last_corrections", clock[0])))
+    clock = [10_000.0]
+    monkeypatch.setattr(triage.time, "time", lambda: clock[0])
+    a.last_contacts = a.last_corrections = a.checked_at = clock[0]
+
+    class C:
+        answer = []
+        def idle(self): pass
+        def idle_check(self, timeout): return self.answer
+        def idle_done(self): return (b"", [])
+        def select_folder(self, f, readonly=False): pass
+    c = C()
+    c.answer = [(b"OK", b"Still here")]          # a keepalive: no work at all
+    a.cycle(c)
+    assert calls == [] and triage.LAST_OK["a@x.com"] == clock[0]   # the dead man still hears it
+    t = changes.token()
+    c.answer = [(7, b"EXISTS")]                   # news: filed now, corrections a minute later
+    a.cycle(c)
+    assert calls == ["new"] and changes.token() != t
+    c.answer = []
+    clock[0] += triage.CORRECTIONS_AFTER_S + 1
+    a.cycle(c)
+    assert calls == ["new", "corr"]
+    clock[0] += triage.SAFETY_S + 1               # quiet for 15 min: one safety search
+    a.cycle(c)
+    assert calls == ["new", "corr", "new"]
+
+
+def test_the_address_book_is_read_once_for_every_account(env, monkeypatch):
+    triage = env[0]
+    reads = []
+    monkeypatch.setattr(triage.secretary, "contact_emails", lambda: reads.append(1) or {"p@x.com"})
+    monkeypatch.setitem(triage._book, "at", 0.0)
+    assert triage.address_book() == {"p@x.com"} and triage.address_book() == {"p@x.com"}
+    assert reads == [1]
+
+
+def test_folder_answers_are_kept_for_the_connection(env):
+    triage = env[0]
+    a = triage.Account({"user": "a@x.com", "host": "h", "password_env": "P"})
+    asked = []
+
+    class C:
+        def folder_exists(self, f): return asked.append(f) or False
+    a.ids_since(C(), "Later"), a.ids_since(C(), "Later")
+    assert asked == ["Later"]
