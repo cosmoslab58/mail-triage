@@ -28,6 +28,9 @@ what is sitting in each account's spam folder. Off unless `actions:` is configur
     POST /move {"account", "msgid", "to": "inbox"|"later"|"spam"}
                                    410 if the message has left all three; it is marked gone
 
+    GET  /changes?since=&wait=50   {"token"}: held until something changes (changes.py), so a
+                                   front end re-lists a folder only when there is news
+
     Read-only views of the sorter's records (POST /records, GET /records/search, /senders,
     /event-links, /stats): see reads.py. A front end uses these instead of opening triage.db.
 
@@ -59,6 +62,7 @@ from urllib.parse import parse_qs, urlparse
 
 from imapclient.imapclient import ALL, JUNK, SENT
 
+import changes
 import reads
 import unsubscribe as unsub
 
@@ -710,6 +714,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._handle(reads.event_links)
         if url.path == "/stats":
             return self._handle(lambda: reads.stats(qs.get("since", [""])[0]))
+        if url.path == "/changes":
+            try:
+                wait_s = float(qs.get("wait", ["0"])[0])
+            except ValueError:
+                return self._send(400, {"error": "wait must be a number"})
+            return self._handle(lambda: {"token": changes.wait(qs.get("since", [""])[0], wait_s)})
         if url.path == "/message":
             account, msgid = qs.get("account", [""])[0], qs.get("msgid", [""])[0]
             if not (account and msgid):
@@ -732,6 +742,12 @@ class Handler(BaseHTTPRequestHandler):
                 raise ActionError(400, "body must be JSON")
             if path == "/records":
                 return reads.records(body.get("msgids"))
+            try:
+                return act(body)
+            finally:
+                changes.bump()   # even a failed action may have moved something
+
+        def act(body):
             if path == "/unsubscribe":
                 return unsubscribe(str(body.get("account", "")), body.get("sender"))
             if path == "/seen":

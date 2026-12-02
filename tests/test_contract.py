@@ -48,15 +48,20 @@ def answers(triage) -> list:
     for d in DAV:
         triage.q("INSERT INTO dav (uid, account, msgid, msgids) VALUES (?,?,?,?)", *d)
     out = []
-    for method, path, body in CALLS:
+    for _method, path, body in CALLS:
         from urllib.parse import parse_qs, urlparse
         u = urlparse(path)
         qs = {k: v[0] for k, v in parse_qs(u.query).items()}
-        got = {"/records": lambda: reads.records(body["msgids"]),
-               "/records/search": lambda: reads.search(qs["q"], int(qs["days"])),
-               "/senders": lambda: reads.senders(int(qs["days"])),
-               "/event-links": reads.event_links,
-               "/stats": lambda: reads.stats(qs["since"])}[u.path]()
+        if u.path == "/records":
+            got = reads.records(body["msgids"])
+        elif u.path == "/records/search":
+            got = reads.search(qs["q"], int(qs["days"]))
+        elif u.path == "/senders":
+            got = reads.senders(int(qs["days"]))
+        elif u.path == "/event-links":
+            got = reads.event_links()
+        else:
+            got = reads.stats(qs["since"])
         out.append(got)
     return out
 

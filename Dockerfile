@@ -5,7 +5,7 @@ LABEL org.opencontainers.image.source=https://github.com/cosmoslab58/mail-triage
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-COPY triage.py actions.py reads.py secretary.py unsubscribe.py providers.py notifiers.py fold_folders.py ./
+COPY triage.py actions.py changes.py reads.py secretary.py unsubscribe.py providers.py notifiers.py fold_folders.py ./
 ENV TRIAGE_CONFIG=/config/config.yaml TRIAGE_DATA=/data PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 # Run unprivileged. /data is the only path it writes (triage.db and heartbeat);
 # a fresh named volume copies this ownership. An existing volume made by an

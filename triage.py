@@ -37,6 +37,7 @@ from imapclient import IMAPClient
 from imapclient.exceptions import IMAPClientAbortError, LoginError
 from imapclient.imapclient import SENT
 
+import changes
 import notifiers
 import providers
 import secretary
@@ -672,9 +673,11 @@ class Account(threading.Thread):
             started = time.time()
             while time.time() - started < 25 * 60:   # Gmail drops IDLE at ~29 min
                 c.idle()
-                c.idle_check(timeout=240)
+                news = c.idle_check(timeout=240)
                 c.idle_done()
                 self.process_new(c)
+                if news:   # after filing, so a front end that looks now sees where it went
+                    changes.bump()
                 if time.time() - self.last_corrections > 900:
                     self.scan_corrections(c)
                     c.select_folder("INBOX")
