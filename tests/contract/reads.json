@@ -1,0 +1,314 @@
+{
+ "rows": [
+  [
+   "a@x.com",
+   "<1@x>",
+   "2099-01-01T12:00:00+00:00",
+   "shop@deals.com",
+   "Deals",
+   "Big sale",
+   "50% off boots",
+   "shopping",
+   "later",
+   null,
+   0,
+   1,
+   0
+  ],
+  [
+   "a@x.com",
+   "<2@x>",
+   "2099-01-02T12:00:00+00:00",
+   "shop@deals.com",
+   "Deals Inc",
+   "Another sale",
+   "boots again",
+   "shopping",
+   "later",
+   null,
+   0,
+   1,
+   0
+  ],
+  [
+   "a@x.com",
+   "<3@x>",
+   "2099-01-03T12:00:00+00:00",
+   "bank@bank.com",
+   "Bank",
+   "Statement",
+   "your statement is ready",
+   "money",
+   "now",
+   null,
+   0,
+   0,
+   1
+  ],
+  [
+   "b@y.com",
+   "<4@x>",
+   "2099-01-04T12:00:00+00:00",
+   "jo@x.com",
+   "Jo",
+   "Lunch",
+   "lunch friday",
+   "people",
+   "later",
+   "today",
+   0,
+   0,
+   0
+  ],
+  [
+   "a@x.com",
+   "<5@x>",
+   "2099-01-05T12:00:00+00:00",
+   "evil@phish.com",
+   "Phish",
+   "Win",
+   "claim prize",
+   "spam",
+   "later",
+   null,
+   1,
+   1,
+   0
+  ],
+  [
+   "a@x.com",
+   "<6@x>",
+   "2000-01-01T12:00:00+00:00",
+   "shop@deals.com",
+   "Deals",
+   "Old sale",
+   "boots",
+   "shopping",
+   "later",
+   null,
+   0,
+   1,
+   0
+  ],
+  [
+   "b@y.com",
+   "<7@x>",
+   "2099-01-06T12:00:00+00:00",
+   "news@paper.com",
+   "Paper",
+   "Daily",
+   "the news",
+   "news",
+   "later",
+   null,
+   0,
+   1,
+   0
+  ]
+ ],
+ "unsubscribed": [
+  [
+   "a@x.com",
+   "shop@deals.com",
+   "2099-01-07T12:00:00+00:00",
+   "link",
+   "https://u"
+  ]
+ ],
+ "dav": [
+  [
+   "e1@mail-triage",
+   "a@x.com",
+   "<1@x>",
+   "<1@x> <2@x>"
+  ],
+  [
+   "e2@mail-triage",
+   "b@y.com",
+   "<4@x>",
+   ""
+  ]
+ ],
+ "calls": [
+  {
+   "method": "POST",
+   "path": "/records",
+   "body": {
+    "msgids": [
+     "<3@x>",
+     "<4@x>",
+     "<nope>"
+    ]
+   },
+   "answer": [
+    {
+     "account": "a@x.com",
+     "msgid": "<3@x>",
+     "ts": "2099-01-03T12:00:00+00:00",
+     "sender": "bank@bank.com",
+     "sender_name": "Bank",
+     "subject": "Statement",
+     "summary": "your statement is ready",
+     "category": "money",
+     "tier": "now",
+     "phishing": false,
+     "bulk": false,
+     "emergency": true,
+     "gone_at": null
+    },
+    {
+     "account": "b@y.com",
+     "msgid": "<4@x>",
+     "ts": "2099-01-04T12:00:00+00:00",
+     "sender": "jo@x.com",
+     "sender_name": "Jo",
+     "subject": "Lunch",
+     "summary": "lunch friday",
+     "category": "people",
+     "tier": "today",
+     "phishing": false,
+     "bulk": false,
+     "emergency": false,
+     "gone_at": null
+    }
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/records/search?q=boots+sale&days=30",
+   "body": null,
+   "answer": [
+    {
+     "account": "a@x.com",
+     "msgid": "<2@x>",
+     "ts": "2099-01-02T12:00:00+00:00",
+     "sender": "shop@deals.com",
+     "sender_name": "Deals Inc",
+     "subject": "Another sale",
+     "summary": "boots again",
+     "category": "shopping",
+     "tier": "later",
+     "phishing": false,
+     "bulk": true,
+     "emergency": false,
+     "gone_at": null
+    },
+    {
+     "account": "a@x.com",
+     "msgid": "<1@x>",
+     "ts": "2099-01-01T12:00:00+00:00",
+     "sender": "shop@deals.com",
+     "sender_name": "Deals",
+     "subject": "Big sale",
+     "summary": "50% off boots",
+     "category": "shopping",
+     "tier": "later",
+     "phishing": false,
+     "bulk": true,
+     "emergency": false,
+     "gone_at": null
+    }
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/records/search?q=statement+nothingmatches&days=30",
+   "body": null,
+   "answer": [
+    {
+     "account": "a@x.com",
+     "msgid": "<3@x>",
+     "ts": "2099-01-03T12:00:00+00:00",
+     "sender": "bank@bank.com",
+     "sender_name": "Bank",
+     "subject": "Statement",
+     "summary": "your statement is ready",
+     "category": "money",
+     "tier": "now",
+     "phishing": false,
+     "bulk": false,
+     "emergency": true,
+     "gone_at": null
+    }
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/records/search?q=x&days=30",
+   "body": null,
+   "answer": []
+  },
+  {
+   "method": "GET",
+   "path": "/senders?days=60",
+   "body": null,
+   "answer": [
+    {
+     "account": "a@x.com",
+     "sender": "shop@deals.com",
+     "n": 2,
+     "last": "2099-01-02T12:00:00+00:00",
+     "name": "Deals Inc",
+     "unsubscribed": {
+      "ts": "2099-01-07T12:00:00+00:00",
+      "method": "link",
+      "detail": "https://u"
+     }
+    },
+    {
+     "account": "b@y.com",
+     "sender": "news@paper.com",
+     "n": 1,
+     "last": "2099-01-06T12:00:00+00:00",
+     "name": "Paper",
+     "unsubscribed": null
+    }
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/event-links",
+   "body": null,
+   "answer": [
+    {
+     "uid": "e1@mail-triage",
+     "account": "a@x.com",
+     "msgid": "<2@x>"
+    },
+    {
+     "uid": "e2@mail-triage",
+     "account": "b@y.com",
+     "msgid": "<4@x>"
+    }
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/stats?since=2099-01-01T00:00:00%2B00:00",
+   "body": null,
+   "answer": {
+    "total": 6,
+    "urgent": 1,
+    "later": 4,
+    "inbox": 2,
+    "moved": 1,
+    "phishing": 1,
+    "unsubscribed": 1,
+    "top": [
+     {
+      "account": "a@x.com",
+      "sender": "shop@deals.com",
+      "name": "Deals Inc",
+      "n": 2
+     },
+     {
+      "account": "b@y.com",
+      "sender": "news@paper.com",
+      "name": "Paper",
+      "n": 1
+     }
+    ]
+   }
+  }
+ ]
+}
