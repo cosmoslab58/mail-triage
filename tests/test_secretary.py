@@ -200,3 +200,13 @@ def test_address_book_emails_count_as_known(sec, monkeypatch):
     dav.store.clear()   # a missing book raises, so the refresh logs it and keeps the Sent addresses
     with pytest.raises(RuntimeError):
         secretary.contact_emails()
+
+
+def test_a_midnight_start_is_an_all_day_event(sec):
+    """UI rescore 6: a webinar with no time in the mail showed at 12 am to 1 am."""
+    triage, llm, _, dav = sec
+    classify_and_record(triage, llm, "later", events=[{"title": "Backblaze webinar", "start": "2099-12-03T00:00",
+                                                       "end": "2099-12-03T01:00", "location": ""}])
+    secretary.push()
+    events = [v for k, v in dav.store.items() if "/calendar/" in k]
+    assert len(events) == 1 and "DTSTART;VALUE=DATE:20991203" in events[0] and "T050000Z" not in events[0]

@@ -117,6 +117,10 @@ def same_sender(row, sender):
 
 def record_event(account, m, refs, ev, note, link):
     start, end = _when(ev.get("start")), _when(ev.get("end"))
+    if start.endswith("T00:00"):
+        # the model writes T00:00 when the mail gives a day but no time: that is an all-day
+        # event, not one at midnight ("12 am to 1 am" in the calendar, UI rescore 6)
+        start, end = start[:10], ""
     title = (ev.get("title") or "").strip()[:120]
     change = ev.get("change") or "new"
     if change in ("update", "cancel"):
