@@ -528,3 +528,18 @@ def test_html_links_keep_their_address_for_the_mail_app():
                   '<a href="https://x.com"><img src="a"></a></p>', subtype="html")
     assert actions.readable(m, links=True) == "Hi [TRACK THIS PACKAGE](https://t.co/abc?x=1&y=2) and"
     assert "https://" not in actions.readable(m)   # the sorter's copy stays short
+
+
+def test_keepalive_drops_dead_and_old_connections(monkeypatch):
+    """UI rescore 8: kept connections now live 30 min, kept alive by a NOOP off the request path."""
+    class C:
+        def __init__(self, ok): self.ok, self.closed = ok, False
+        def noop(self):
+            if not self.ok:
+                raise OSError("gone")
+        def logout(self): self.closed = True
+    now = actions.time.monotonic()
+    good, dead, old = C(True), C(False), C(True)
+    monkeypatch.setattr(actions, "_pool", {"a": (good, now), "b": (dead, now), "c": (old, now - actions.KEEP_S - 1)})
+    actions._keepalive_once()
+    assert list(actions._pool) == ["a"]

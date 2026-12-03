@@ -83,7 +83,11 @@ PER_FOLDER = 100   # newest messages listed per account and folder
 
 # Logins are kept a few minutes and reused: a fresh login (Gmail most of all) was most of the
 # time a button took. One connection per account, used by one request at a time.
-KEEP_S = 240
+# A kept connection is reused for 30 minutes after its last use; a NOOP every 3 minutes keeps it
+# (and the NAT entry) alive and drops a dead one off the request path. With 240 s the first email
+# opened after a pause logged in again: 10 s (UI rescore 8).
+KEEP_S = 1800
+KEEPALIVE_S = 180
 LOCK_WAIT_S = 15   # longer than this behind another request: use a connection of our own
 _pool: dict = {}            # account -> (IMAPClient, when last used)
 _locks: dict = {}
@@ -176,6 +180,37 @@ def _kept(spec):
                 _close(c)
     finally:
         lock.release()
+
+
+def _keepalive_once():
+    """NOOP every kept connection nobody is using; close the ones that fail or are past KEEP_S."""
+    for user, hit in list(_pool.items()):
+        lock = _lock(user)
+        if not lock.acquire(blocking=False):
+            continue   # in use: it is alive
+        try:
+            if _pool.get(user) is not hit:
+                continue
+            if time.monotonic() - hit[1] >= KEEP_S:
+                _pool.pop(user, None)
+                _close(hit[0])
+                continue
+            try:
+                hit[0].noop()
+            except Exception:
+                _pool.pop(user, None)
+                _close(hit[0])
+        finally:
+            lock.release()
+
+
+def _keepalive():
+    while True:
+        time.sleep(KEEPALIVE_S)
+        try:
+            _keepalive_once()
+        except Exception:   # noqa: BLE001 (never let the keepalive die)
+            log.warning("keepalive failed", exc_info=True)
 
 
 class ActionError(Exception):
@@ -792,6 +827,7 @@ def start(cfg, triage_module):
     """Start the API in a daemon thread if configured; returns the server or None."""
     global triage
     triage = reads.triage = triage_module
+    threading.Thread(target=_keepalive, name="imap-keepalive", daemon=True).start()
     if not cfg:
         return None
     token = os.environ.get(cfg.get("token_env", "TRIAGE_ACTIONS_TOKEN"), "")
