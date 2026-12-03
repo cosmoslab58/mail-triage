@@ -508,3 +508,23 @@ def test_a_message_in_a_topic_folder_can_be_read_and_moved(ax):
     assert out["moved_from"] == "DRSCCA" and imap.moves == [("DRSCCA", "Later")]
     with pytest.raises(actions.ActionError):
         actions.move("a@x.com", "<club@1>", "DRSCCA", connect=lambda: imap)   # never a move target
+
+
+def test_opening_a_message_searches_the_sorters_folder_first(ax, monkeypatch):
+    """UI rescore 6: a Later message was looked for in INBOX first (a header scan on a miss), 7-9 s."""
+    folders = ["INBOX", "Later", "Topic", "Junk", None, "Sent"]
+    rows = {"later": [("later", 0)], "phish": [("today", 1)], "today": [("today", 0)], "unknown": []}
+    for key, want in (("later", "Later"), ("phish", "Junk"), ("today", "INBOX"), ("unknown", "INBOX")):
+        monkeypatch.setattr(actions.triage, "q", lambda *a, key=key: rows[key])
+        got = actions.likely_first("a@x", "<m@x>", folders)
+        assert got[0] == want and sorted(map(str, got)) == sorted(map(str, folders))
+
+
+def test_html_links_keep_their_address_for_the_mail_app():
+    """UI rescore 6: "TRACK THIS PACKAGE" reached the Mail app as plain text."""
+    from email.message import EmailMessage
+    m = EmailMessage()
+    m.set_content('<p>Hi <a href="https://t.co/abc?x=1&amp;y=2"><b>TRACK THIS PACKAGE</b></a> and '
+                  '<a href="https://x.com"><img src="a"></a></p>', subtype="html")
+    assert actions.readable(m, links=True) == "Hi [TRACK THIS PACKAGE](https://t.co/abc?x=1&y=2) and"
+    assert "https://" not in actions.readable(m)   # the sorter's copy stays short

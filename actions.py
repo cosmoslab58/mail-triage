@@ -315,8 +315,13 @@ def move(account, msgid, dest, connect=None):
         return {"ok": True, "moved_from": found_in, "moved_to": target}
 
 
-def readable(msg, limit=100_000):
-    """The message as plain text with its line breaks: the text part, else the HTML flattened."""
+_ANCHOR = re.compile(r"(?is)<a\b[^>]*?\bhref\s*=\s*[\"']?(https?://[^\"'\s>]+)[^>]*>(.*?)</a>")
+
+
+def readable(msg, limit=100_000, links=False):
+    """The message as plain text with its line breaks: the text part, else the HTML flattened.
+    With `links` an HTML link keeps its address as [label](url), so the Mail app can make it
+    tappable (UI rescore 6: "TRACK THIS PACKAGE" was plain text)."""
     plain = htm = None
     # a forwarded message's own parts are not this message's body
     nested = {id(p) for part in msg.walk() if part.get_content_type() == "message/rfc822"
@@ -336,11 +341,31 @@ def readable(msg, limit=100_000):
             htm = payload
     if not (plain or "").strip() and htm:
         htm = re.sub(r"(?is)<(script|style|head)\b.*?</\1>", " ", htm)
+        if links:
+            def anchor(m):
+                label = re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", m.group(2)))).strip()
+                return f" [{label.replace(']', ')')}]({html.unescape(m.group(1))}) " if label else " "
+            htm = _ANCHOR.sub(anchor, htm)
         htm = re.sub(r"(?i)<br\s*/?>|</(p|div|tr|li|h[1-6]|table)>", "\n", htm)
         plain = html.unescape(re.sub(r"<[^>]+>", " ", htm))
     text = re.sub(r"[ \t\xa0]+", " ", (plain or "").replace("\r\n", "\n"))
     text = re.sub(r"\n[ ]+", "\n", text)
     return re.sub(r"\n{3,}", "\n\n", text).strip()[:limit]
+
+
+def likely_first(account, msgid, folders):
+    """The folders to search, the one the sorter put the message in first. A miss on a Purelymail
+    folder costs a scan of its newest headers (find_msgids), so opening a Later message by way of
+    INBOX took 7 to 9 s (UI rescore 6)."""
+    try:
+        row = triage.q("SELECT tier, phishing FROM messages WHERE account=? AND msgid=?", account, msgid)
+    except Exception:
+        row = []
+    if not row:
+        return folders
+    tier, phishing = row[0]
+    first = folders[-3] if phishing else triage.CFG["later_folder"] if tier == "later" else None   # junk, Later
+    return list(dict.fromkeys([first, *folders])) if first else folders
 
 
 def message(account, msgid, read=False, connect=None):
@@ -350,7 +375,7 @@ def message(account, msgid, read=False, connect=None):
     spec = spec_for(account)
     with imap(spec, connect) as c:
         folders = ["INBOX", triage.CFG["later_folder"], *triage.extra_folders(), junk_folder(c), all_mail(c), sent_folder(c)]
-        found_in, uids = locate(c, msgid, folders)
+        found_in, uids = locate(c, msgid, likely_first(account, msgid, folders))
         if not uids:
             raise ActionError(410, "no longer in Inbox, Later or Spam (deleted or archived in your mail app)")
         c.select_folder(found_in, readonly=True)
@@ -367,7 +392,7 @@ def message(account, msgid, read=False, connect=None):
         when = ""
     return {"account": account, "msgid": msgid, "folder": found_in,
             "from": str(msg.get("From", "")), "to": str(msg.get("To", "")), "cc": str(msg.get("Cc", "")),
-            "date": when, "subject": str(msg.get("Subject", "")), "text": readable(msg),
+            "date": when, "subject": str(msg.get("Subject", "")), "text": readable(msg, links=True),
             "link": triage.secretary.link_for(spec, msgid), "seen": seen}
 
 
