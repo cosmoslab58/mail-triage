@@ -718,6 +718,7 @@ def days(qs, default):
 
 class Handler(BaseHTTPRequestHandler):
     token = ""
+    timeout = 30   # a client that stalls is dropped instead of holding a thread forever (review L3)
 
     def log_message(self, fmt, *args):
         log.debug(fmt, *args)

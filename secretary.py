@@ -124,8 +124,9 @@ def record_event(account, m, refs, ev, note, link):
     title = (ev.get("title") or "").strip()[:120]
     change = ev.get("change") or "new"
     if change in ("update", "cancel"):
-        # a cancel deletes the event, so it must come from the same conversation or sender
-        target = find_event(account, m["sender"], refs, title, anyone=change != "cancel")
+        # a change, like a cancel, must come from the same conversation or sender: otherwise any
+        # email could move a similarly titled event (backend review M6, 2026-12-03)
+        target = find_event(account, m["sender"], refs, title, anyone=False)
         if target and change == "cancel":
             set_state(target["uid"], "cancel" if target["state"] in ("sent", "dirty") else "cancelled")
             log.info("cancelling event: %s", target["title"])
