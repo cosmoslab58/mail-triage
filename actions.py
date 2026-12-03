@@ -725,11 +725,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def _send(self, status, body):
         data = json.dumps(body).encode()
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+        except (BrokenPipeError, ConnectionResetError):   # the client left (an apps redeploy): nothing to answer
+            log.debug("client went away before the answer")
 
     def _authorized(self):
         got = self.headers.get("Authorization", "").removeprefix("Bearer ").strip()
