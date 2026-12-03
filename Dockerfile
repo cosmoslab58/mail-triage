@@ -3,8 +3,8 @@ LABEL org.opencontainers.image.source=https://github.com/cosmoslab58/mail-triage
       org.opencontainers.image.description="An LLM decides which of your emails get to interrupt you" \
       org.opencontainers.image.licenses=MIT
 WORKDIR /app
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+COPY requirements.lock .
+RUN pip install --no-cache-dir --require-hashes --no-deps -r requirements.lock
 COPY triage.py actions.py changes.py reads.py secretary.py unsubscribe.py providers.py notifiers.py fold_folders.py ./
 ENV TRIAGE_CONFIG=/config/config.yaml TRIAGE_DATA=/data PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 # Run unprivileged. /data is the only path it writes (triage.db and heartbeat);
