@@ -1,0 +1,13 @@
+# Only what the Dockerfile COPYs belongs in the build context: never local, gitignored files
+# (venvs, .env, caches, data). Architecture rescore 4, 2026-12-03.
+.git
+**/.env
+**/.env.*
+**/venv
+**/.venv
+**/__pycache__
+**/*.pyc
+.pytest_cache
+.ruff_cache
+data
+config/.env
