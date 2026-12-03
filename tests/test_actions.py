@@ -543,3 +543,13 @@ def test_keepalive_drops_dead_and_old_connections(monkeypatch):
     monkeypatch.setattr(actions, "_pool", {"a": (good, now), "b": (dead, now), "c": (old, now - actions.KEEP_S - 1)})
     actions._keepalive_once()
     assert list(actions._pool) == ["a"]
+
+
+def test_a_message_is_looked_for_first_where_it_was_found_last(ax, monkeypatch):
+    """Rescore 12: a message in a topic folder was searched for in INBOX and Later first on every open."""
+    monkeypatch.setattr(actions.triage, "q", lambda *a: [("today", 0)])
+    monkeypatch.setattr(actions, "_found", {})
+    folders = ["INBOX", "Later", "DRSCCA", "Junk", None, "Sent"]
+    assert actions.likely_first("a@x", "<m@x>", folders)[0] == "INBOX"
+    actions.remember("a@x", "<m@x>", "DRSCCA")
+    assert actions.likely_first("a@x", "<m@x>", folders)[0] == "DRSCCA"

@@ -396,11 +396,22 @@ def likely_first(account, msgid, folders):
         row = triage.q("SELECT tier, phishing FROM messages WHERE account=? AND msgid=?", account, msgid)
     except Exception:
         row = []
-    if not row:
-        return folders
-    tier, phishing = row[0]
-    first = folders[-3] if phishing else triage.CFG["later_folder"] if tier == "later" else None   # junk, Later
-    return list(dict.fromkeys([first, *folders])) if first else folders
+    seen = _found.get((account, msgid))   # where it was last time (rescore 12: a topic-folder message took 2-3.5 s every open)
+    first = None
+    if row:
+        tier, phishing = row[0]
+        first = folders[-3] if phishing else triage.CFG["later_folder"] if tier == "later" else None   # junk, Later
+    lead = [f for f in (seen, first) if f]
+    return list(dict.fromkeys([*lead, *folders])) if lead else folders
+
+
+_found: dict = {}   # (account, msgid) -> the folder it was found in; a miss there just searches on
+
+
+def remember(account, msgid, folder):
+    if len(_found) > 2000:
+        _found.clear()
+    _found[(account, msgid)] = folder
 
 
 def message(account, msgid, read=False, connect=None):
@@ -413,6 +424,7 @@ def message(account, msgid, read=False, connect=None):
         found_in, uids = locate(c, msgid, likely_first(account, msgid, folders))
         if not uids:
             raise ActionError(410, "no longer in Inbox, Later or Spam (deleted or archived in your mail app)")
+        remember(account, msgid, found_in)
         c.select_folder(found_in, readonly=True)
         got = c.fetch([uids[0]], ["FLAGS", "BODY.PEEK[]"])[uids[0]]
         raw, seen = got[b"BODY[]"], SEEN in (got.get(b"FLAGS") or ())
