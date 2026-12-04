@@ -4,6 +4,10 @@ on:
     branches: [main]
     tags: ["v*"]
   pull_request:
+  workflow_dispatch:
+# Dependabot's pull requests (.github/dependabot.yml, nightly) merge themselves once the tests pass
+# (job automerge), which dispatches this workflow on main to publish the image: a merge made with
+# GITHUB_TOKEN starts no push run.
 jobs:
   test:
     runs-on: ubuntu-latest   # GitHub-hosted: this repo is public
@@ -12,14 +16,32 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
-      - run: pip install --require-hashes --no-deps -r requirements.lock && pip install -r requirements-dev.txt
+      - run: pip install --require-hashes --no-deps -r requirements.txt && pip install -r requirements-dev.txt
       - run: ruff check .
       - run: pytest -q
+
+  automerge:
+    needs: test
+    if: github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+    steps:
+      - name: Merge the tested head, then build main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.html_url }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          gh pr merge "$PR" --squash --delete-branch --match-head-commit "$HEAD_SHA"
+          gh workflow run ci.yml --repo "$GITHUB_REPOSITORY" --ref main
 
   image:
     # Publishes ghcr.io/<owner>/mail-triage: :latest from main, :X.Y.Z / :X.Y from v* tags, :sha-<short> always.
     needs: test
-    if: github.event_name == 'push'
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
       contents: read

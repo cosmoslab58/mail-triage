@@ -1,0 +1,20 @@
+# Nightly dependency updates (replaced patch-watch's updater, 2026-12-03). Each ecosystem is one
+# grouped pull request; CI tests it and its automerge job merges it.
+# requirements.in -> requirements.txt is a hashed `uv pip compile` lock: the uv ecosystem re-compiles
+# it in place (every pin, transitive ones too). Dockerfile FROM lines carry a digest so a rebuilt
+# base image arrives as a pull request too.
+version: 2
+updates:
+  - package-ecosystem: uv
+    directory: /
+    schedule: {interval: daily, time: "02:15", timezone: America/Detroit}
+    allow: [{dependency-type: all}]
+    groups: {python: {patterns: ["*"]}}
+  - package-ecosystem: docker
+    directory: /
+    schedule: {interval: daily, time: "02:15", timezone: America/Detroit}
+    groups: {docker: {patterns: ["*"]}}
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: {interval: daily, time: "02:15", timezone: America/Detroit}
+    groups: {actions: {patterns: ["*"]}}
