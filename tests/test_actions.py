@@ -412,6 +412,44 @@ def test_a_failed_manual_move_leaves_no_correction(ax, monkeypatch):
     assert triage.q("SELECT corrected FROM messages WHERE msgid='<a@x>'") == [(None,)]
 
 
+def test_a_move_imap_refuses_records_nothing_and_reports_the_error(ax):
+    """Fleet review C6: IMAP raising mid-move left a correction that never happened."""
+    ax.q("INSERT INTO messages (account,msgid,ts,sender,subject,tier,corrected) VALUES (?,?,?,?,?,?,?)",
+         "a@x.com", "<a@1>", ax.now().isoformat(), "jo@example.com", "Hello", "today", "now")
+    imap = box()
+
+    def broken(uids, dest):
+        raise ConnectionError("socket closed")
+    imap.move = broken
+    with pytest.raises(ConnectionError):
+        actions.move("a@x.com", "<a@1>", "later", connect=lambda: imap)
+    assert ax.q("SELECT corrected FROM messages WHERE msgid='<a@1>'") == [("now",)]   # as it was
+    assert "LATER" not in ax.corrections_block()
+
+
+def test_a_failed_spam_rescue_leaves_no_row(ax):
+    imap = box()
+    imap.move = lambda uids, dest: (_ for _ in ()).throw(TimeoutError("timed out"))
+    with pytest.raises(TimeoutError):
+        actions.move("a@x.com", "<s@1>", "inbox", connect=lambda: imap)
+    assert ax.q("SELECT * FROM messages WHERE msgid='<s@1>'") == []
+
+
+def test_the_correction_is_written_only_after_the_move(ax):
+    ax.q("INSERT INTO messages (account,msgid,ts,sender,subject,tier) VALUES (?,?,?,?,?,?)",
+         "a@x.com", "<a@1>", ax.now().isoformat(), "jo@example.com", "Hello", "today")
+    imap = box()
+    real, seen = imap.move, []
+
+    def watched(uids, dest):
+        seen.append(ax.q("SELECT corrected FROM messages WHERE msgid='<a@1>'"))
+        real(uids, dest)
+    imap.move = watched
+    actions.move("a@x.com", "<a@1>", "later", connect=lambda: imap)
+    assert seen == [[(None,)]]   # nothing recorded while the move was in flight
+    assert ax.q("SELECT corrected FROM messages WHERE msgid='<a@1>'") == [("later",)]
+
+
 def test_crm_box_later_mail_shows_under_later_not_inbox(ax, monkeypatch):
     """info@ boxes keep everything in INBOX for the CRM; the views follow the sorter (2026-11-15)."""
     for msgid, tier in (("<ig@1>", "later"), ("<lead@1>", "today"), ("<own@1>", "later")):

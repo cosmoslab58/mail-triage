@@ -299,23 +299,31 @@ def headers(c, uid):
             "msgid": str(h.get("Message-ID", "")).strip(), "date": str(h.get("Date", ""))}
 
 
-def record(account, msgid, dest, found_in, c, uid):
-    """Write the correction before the move, so a message landing in INBOX is already known."""
-    row = triage.q("SELECT tier FROM messages WHERE account=? AND msgid=?", account, msgid)
-    tier = TIER[dest]
-    if row:
-        triage.q("UPDATE messages SET corrected=? WHERE account=? AND msgid=?",
-                 None if row[0][0] == tier else tier, account, msgid)
-        return
-    # Never classified (the provider filed it as spam before we saw it): add it as spam,
-    # corrected to where it went.
+def placeholder(account, msgid, found_in, c, uid):
+    """A message never classified (the provider filed it as spam before we saw it) gets its row
+    before the move, so a watcher that sees it land in INBOX already knows it and skips it. The
+    row holds no correction yet (corrected stays NULL), so nothing reaches the classifier's
+    corrections until the move is confirmed. Returns True if it added the row."""
+    if triage.q("SELECT 1 FROM messages WHERE account=? AND msgid=?", account, msgid):
+        return False
     h = headers(c, uid)
     triage.q("""INSERT OR IGNORE INTO messages (account,msgid,ts,sender,sender_name,subject,tier,category,
                 summary,reason,phishing,bulk,notified,applied,digested,corrected)
                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
              account, msgid, triage.now().isoformat(), h["sender"], h["sender_name"], h["subject"],
              "spam" if found_in != "INBOX" else "today", "spam", h["subject"][:90],
-             f"moved by hand from {found_in}", 0, 0, None, 1, 1, tier)
+             f"moved by hand from {found_in}", 0, 0, None, 1, 1, None)
+    return True
+
+
+def record(account, msgid, dest):
+    """Write the correction, only once the move is confirmed (fleet review C6): a correction
+    for a move that never happened would teach the classifier something false."""
+    row = triage.q("SELECT tier FROM messages WHERE account=? AND msgid=?", account, msgid)
+    if row:
+        tier = TIER[dest]
+        triage.q("UPDATE messages SET corrected=? WHERE account=? AND msgid=?",
+                 None if row[0][0] == tier else tier, account, msgid)
 
 
 def move(account, msgid, dest, connect=None):
@@ -336,16 +344,21 @@ def move(account, msgid, dest, connect=None):
             triage.q("UPDATE messages SET gone_at=? WHERE account=? AND msgid=?",
                      triage.now().isoformat(), account, msgid)
             raise ActionError(410, "no longer in Inbox, Later or Spam (deleted or archived in your mail app)")
-        before = triage.q("SELECT corrected FROM messages WHERE account=? AND msgid=?", account, msgid)
-        record(account, msgid, dest, found_in, c, uids[0])
-        c.select_folder(found_in)
-        if triage.move_checked(c, uids, target, account, msgid):
-            # it did not move, so it is not a correction: put the row back as it was
-            if before:
-                triage.q("UPDATE messages SET corrected=? WHERE account=? AND msgid=?", before[0][0], account, msgid)
-            else:
+        added = placeholder(account, msgid, found_in, c, uids[0])
+        try:
+            c.select_folder(found_in)
+            left = triage.move_checked(c, uids, target, account, msgid)
+        except Exception:
+            # the move failed (IMAP raised): no correction, and no row we added for it
+            if added:
+                triage.q("DELETE FROM messages WHERE account=? AND msgid=?", account, msgid)
+            log.warning("move %s %s to %s failed; nothing recorded", account, msgid, target)
+            raise
+        if left:
+            if added:
                 triage.q("DELETE FROM messages WHERE account=? AND msgid=?", account, msgid)
             raise ActionError(502, "the mail server said it moved it but did not; try again")
+        record(account, msgid, dest)
         log.info("moved %s %s: %s -> %s", account, msgid, found_in, target)
         return {"ok": True, "moved_from": found_in, "moved_to": target}
 
