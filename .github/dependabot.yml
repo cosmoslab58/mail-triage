@@ -9,6 +9,9 @@ updates:
     directory: /
     schedule: {interval: daily, time: "02:15", timezone: America/Detroit}
     allow: [{dependency-type: all}]
+    # tenacity is only google-genai's; it pins tenacity<9.2, so a newer one cannot resolve and failed
+    # every nightly job (2026-12-10). It moves when google-genai allows it.
+    ignore: [{dependency-name: tenacity}]
     groups: {python: {patterns: ["*"]}}
   - package-ecosystem: docker
     directory: /

@@ -227,7 +227,7 @@ def _fold(line):
 
 
 def _utc(t=None):
-    return (t or dt.datetime.now(dt.timezone.utc)).astimezone(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    return (t or dt.datetime.now(dt.UTC)).astimezone(dt.UTC).strftime("%Y%m%dT%H%M%SZ")
 
 
 def _stamp(local):
