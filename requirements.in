@@ -1,6 +1,6 @@
 IMAPClient>=4.3.0
-PyYAML>=6.0.4
+PyYAML>=6.0.5
 # LLM SDKs: only the one your config uses is imported. The Docker image ships all three.
 google-genai>=3.9.0
-anthropic>=2.20.0
-openai>=3.68.0
+anthropic>=2.21.0
+openai>=3.69.1
