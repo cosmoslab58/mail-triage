@@ -56,6 +56,8 @@ DEFAULTS = {
     "emergency_per_hour": 2,   # emergency pushes allowed in any hour; past that they go out as plain "now"
     "move_after": 15,   # seconds after a message is seen before it is moved (Purelymail moves too soon can fail)
     "folders": {},   # topic folders: {name: {domains: [...], subject: [...]}}; matching mail is filed there, not Later
+    # A folder with keep_in_inbox: true is a LABEL on Gmail: its mail gets the label and stays in INBOX,
+    # whatever its tier (owner, 2026-12-17: "stay in inbox and tagged with drscca"). Elsewhere it is a move.
 }
 
 log = logging.getLogger("triage")
@@ -488,13 +490,35 @@ class Account(threading.Thread):
         self.seen_at = 0.0   # when process_new last found new mail (move_after counts from here)
         self.unfiled = {}    # msgid -> (tier, folder): pushed and recorded, but the connection dropped before the move/flag
         self.exists = {}     # folder -> it exists (this connection's answers; a LIST per folder once)
+        self.gmail = None    # the server is Gmail (labels), asked once per connection
         self.corrections_due = None   # time to read corrections, set by news
 
     def connect(self):
         c = IMAPClient(self.host, port=self.port, ssl=True, timeout=90)
         c.login(self.user, self.password)
         self.exists = {}
+        self.gmail = None
         return c
+
+    def is_gmail(self, c):
+        if self.gmail is None:
+            has = getattr(c, "has_capability", None)
+            self.gmail = bool(has and has("X-GM-EXT-1"))
+        return self.gmail
+
+    def label_kept(self, c, dest):
+        """Topic `dest` is a label kept in INBOX on this account (Gmail and keep_in_inbox)."""
+        return bool(dest) and bool(((CFG.get("folders") or {}).get(dest) or {}).get("keep_in_inbox")) \
+            and self.is_gmail(c)
+
+    def put_back(self, c, uid):
+        """The label of a keep_in_inbox topic already on this INBOX message: someone put it back in
+        the inbox (by hand, or the one-time move back of 2026-12-17), so it is not new mail."""
+        kept = [f for f in (CFG.get("folders") or {}) if self.label_kept(c, f)]
+        if not kept:
+            return None
+        labels = {str(x).lower() for x in (c.get_gmail_labels([uid]) or {}).get(uid, [])}
+        return next((f for f in kept if f.lower() in labels), None)
 
     def folder_exists(self, c, folder):
         if folder not in self.exists:
@@ -575,6 +599,10 @@ class Account(threading.Thread):
             if owed:
                 self.file(c, uid, m["msgid"], *owed, again=False)
             return
+        back = self.put_back(c, uid)
+        if back:
+            log.info("uid %s already has the %s label: put back in the inbox, not new mail", uid, back)
+            return
         known = bool(q("SELECT 1 FROM contacts WHERE addr=?", m["sender"]))
         reply_to_me = any(q("SELECT 1 FROM sent_ids WHERE msgid=?", r) for r in m["refs"])
         try:
@@ -631,7 +659,14 @@ class Account(threading.Thread):
         If the connection drops here, remember what is owed so the retry finishes it."""
         applied = 0
         try:
-            if not CFG["shadow"] and self.move:
+            if not CFG["shadow"] and self.move and self.label_kept(c, dest):
+                # Gmail: the topic is a label; the message stays in INBOX, flagged if urgent
+                self.ensure_later(c, dest)
+                c.add_gmail_labels([uid], [dest])
+                if tier == "now":
+                    c.add_flags([uid], [b"\\Flagged"])
+                applied = 2   # labelled, still in INBOX: not a "later" that came back (corrections)
+            elif not CFG["shadow"] and self.move:
                 if tier == "later" or (tier == "today" and dest):
                     # topic mail goes to its own folder; "now" stays in INBOX, flagged, whatever the topic
                     if dest:
@@ -650,7 +685,7 @@ class Account(threading.Thread):
                 self.unfiled[msgid] = (tier, dest)
             raise
         if applied:
-            q("UPDATE messages SET applied=1 WHERE account=? AND msgid=?", self.user, msgid)
+            q("UPDATE messages SET applied=? WHERE account=? AND msgid=?", applied, self.user, msgid)
 
     # -- corrections ----------------------------------------------------------
     def ids_since(self, c, folder, days=21):
@@ -672,7 +707,7 @@ class Account(threading.Thread):
         cutoff = (now() - dt.timedelta(days=21)).isoformat()
         for msgid, tier, applied in q("""SELECT msgid, tier, applied FROM messages WHERE account=?
                                          AND corrected IS NULL AND ts > ?""", self.user, cutoff):
-            if tier == "later" and applied and msgid in inbox:
+            if tier == "later" and applied == 1 and msgid in inbox:   # 2 = labelled, never left INBOX
                 fix = "today"
             elif tier in ("now", "today") and msgid in later:
                 fix = "later"

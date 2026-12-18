@@ -382,3 +382,70 @@ def test_folder_answers_are_kept_for_the_connection(env):
         def folder_exists(self, f): return asked.append(f) or False
     a.ids_since(C(), "Later"), a.ids_since(C(), "Later")
     assert asked == ["Later"]
+
+
+class GmailIMAP(FolderIMAP):
+    """Gmail: folders are labels. `labels` is what each INBOX uid carries already."""
+    def __init__(self, labels=None):
+        super().__init__()
+        self.labelled, self.labels = [], labels or {}
+    def has_capability(self, cap): return cap == "X-GM-EXT-1"
+    def add_gmail_labels(self, uids, labels): self.labelled.append((uids, labels))
+    def get_gmail_labels(self, uids): return {u: self.labels.get(u, []) for u in uids}
+
+
+KEPT = {"Club": {**CLUB["Club"], "keep_in_inbox": True}}
+
+
+def test_a_kept_topic_is_a_label_on_gmail_and_the_mail_stays_in_inbox(env):
+    triage, llm, notify = env
+    triage.CFG["folders"] = KEPT
+    a = triage.Account({"user": "a@gmail.com", "host": "h", "password_env": "P"})
+    for tier, uid in (("later", 1), ("today", 2), ("now", 3)):
+        llm.reply.update(tier=tier)
+        c = GmailIMAP()
+        a.gmail = None   # a new connection asks again
+        a.handle(c, uid, LIST_MAIL.replace(b"<inv1@", f"<inv{uid}@".encode()))
+        assert c.moves == [] and c.labelled == [([uid], ["Club"])]
+        assert c.flags == ([([3], [b"\\Flagged"])] if tier == "now" else [])
+    assert {r[0] for r in triage.q("SELECT applied FROM messages")} == {2}
+
+
+def test_a_kept_topic_still_moves_where_there_are_no_labels(env):
+    triage, llm, _ = env
+    triage.CFG["folders"] = KEPT
+    llm.reply.update(tier="today")
+    a = triage.Account({"user": "a@x.com", "host": "h", "password_env": "P"})
+    c = FolderIMAP()
+    a.handle(c, 1, LIST_MAIL)
+    assert c.moves == [([1], "Club")]
+
+
+def test_mail_put_back_with_its_label_is_not_new_mail(env):
+    triage, llm, notify = env
+    triage.CFG["folders"] = KEPT
+    llm.reply.update(tier="now")
+    a = triage.Account({"user": "a@gmail.com", "host": "h", "password_env": "P"})
+    c = GmailIMAP({1: ["\\Important", "Club"]})
+    a.handle(c, 1, RAW)
+    assert llm.calls == []
+    assert c.labelled == [] and c.flags == [] and not notify.sent
+    assert triage.q("SELECT COUNT(*) FROM messages")[0][0] == 0
+
+
+def test_a_labelled_later_left_in_inbox_is_not_a_correction(env):
+    triage = env[0]
+    triage.CFG["folders"] = KEPT
+    triage.q("INSERT INTO messages (account,msgid,ts,sender,subject,tier,applied) VALUES (?,?,?,?,?,?,2)",
+             "a@x.com", "<inv1@vendor.com>", triage.now().isoformat(), "s@x", "s", "later")
+
+    class C:
+        def folder_exists(self, f): return True
+        def select_folder(self, f, readonly=False): self.f = f
+        def search(self, crit): return [1]
+        def fetch(self, uids, parts):
+            ids = {"INBOX": "<inv1@vendor.com>"}.get(self.f, "<other@x>")
+            return {1: {b"BODY[HEADER.FIELDS (MESSAGE-ID)]": f"Message-ID: {ids}\r\n".encode()}}
+    a = triage.Account({"user": "a@x.com", "host": "h", "password_env": "P"})
+    a.scan_corrections(C())
+    assert triage.q("SELECT corrected FROM messages")[0] == (None,)
