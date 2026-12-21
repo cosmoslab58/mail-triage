@@ -109,14 +109,16 @@ def test_a_failed_urgent_push_is_retried_a_few_times_then_left_failed(env, monke
     assert len(tries) == 1   # not yet: retries are spaced out
     clock = [triage.time.time()]
     monkeypatch.setattr(triage.time, "time", lambda: clock[0])
-    for n in (2, 3, 4):
+    total = len(triage.PUSH_RETRY) + 1
+    for n in range(2, total + 1):
+        assert state() != "failed"
         clock[0] += 1801
         tick(triage, monkeypatch)
         assert len(tries) == n
-    assert state() == "failed" and set(tries) == {"emergency"}
+    assert total > 48 and state() == "failed" and set(tries) == {"emergency"}   # about a day
     clock[0] += 86400
     tick(triage, monkeypatch)
-    assert len(tries) == 4   # capped
+    assert len(tries) == total   # capped
 
 
 def test_a_retried_push_that_gets_through_is_marked_sent(env, monkeypatch):
@@ -185,3 +187,83 @@ def test_network_errors_keep_the_short_backoff(env, monkeypatch):
     for error in (OSError("connection reset"), LoginError("[UNAVAILABLE] Temporary authentication failure")):
         slept = run_until(triage, monkeypatch, triage.Account(SPEC), error, 6)
         assert slept == [30, 60, 120, 240, 480, 600] and not notify.sent
+
+
+def broken(system, user, schema):
+    raise TimeoutError("overloaded")
+
+
+class FindingIMAP(DroppingIMAP):
+    """Also answers a search for the message and a header read."""
+    here = True
+    def search(self, crit): return [5] if self.here else []
+    def has_capability(self, c): return True
+    def fetch(self, uids, parts):
+        if "HEADER" in str(parts):
+            return {5: {b"BODY[HEADER.FIELDS (MESSAGE-ID)]": b"Message-ID: <m1@example.com>"}} if self.here else {}
+        return super().fetch(uids, parts)
+
+
+def age(triage, minutes):
+    then = triage.now() - triage.dt.timedelta(minutes=minutes)
+    triage.q("UPDATE messages SET ts=?", then.isoformat())
+
+
+def test_mail_the_model_missed_is_asked_again_and_pushed(env, monkeypatch):
+    triage, llm, notify = env
+    good, llm.classify = llm.classify, broken
+    a, c = account(triage), FindingIMAP()
+    a.process_new(c)
+    assert triage.q("SELECT tier, reason FROM messages") == [("today", triage.UNSORTED)] and not notify.sent
+    a.sort_unsorted(c)
+    assert not notify.sent   # still down, and too soon to say so
+    llm.classify = good
+    llm.reply.update(tier="now", reason="needs you")
+    a.sort_unsorted(c)
+    a.sort_unsorted(c)
+    assert [level for _, _, level in notify.sent] == ["urgent"] and c.flags == [[5]]
+    assert triage.q("SELECT tier, reason, notified FROM messages") == [("now", "needs you", "sent")]
+
+
+def test_mail_from_a_person_that_stays_unsorted_is_pushed_as_it_is_once(env, monkeypatch):
+    triage, llm, notify = env
+    good, llm.classify = llm.classify, broken
+    a, c = account(triage), FindingIMAP()
+    a.process_new(c)
+    age(triage, 31)
+    a.sort_unsorted(c)
+    a.sort_unsorted(c)
+    assert len(notify.sent) == 1 and "Mom" in notify.sent[0][0]
+    llm.classify = good
+    llm.reply.update(tier="now", reason="r")
+    a.sort_unsorted(c)
+    assert len(notify.sent) == 1   # sorted at last, but not pushed twice
+
+
+def test_unsorted_mail_already_dealt_with_is_dropped(env):
+    triage, llm, notify = env
+    llm.classify = broken
+    a, c = account(triage), FindingIMAP()
+    a.process_new(c)
+    c.here = False
+    a.sort_unsorted(c)
+    assert "left the inbox" in triage.q("SELECT reason FROM messages")[0][0]
+
+
+def test_a_drop_after_a_good_session_starts_the_waits_over(env, monkeypatch):
+    triage, _, _ = env
+    a, slept = triage.Account(SPEC), []
+
+    def session():
+        a.healthy, a.failing_since, a.alerted = True, None, False
+        raise OSError("reset")
+
+    def sleep(s):
+        slept.append(s)
+        if len(slept) == 5:
+            raise Stop
+    monkeypatch.setattr(triage.time, "sleep", sleep)
+    monkeypatch.setattr(a, "session", session)
+    with pytest.raises(Stop):
+        a.run()
+    assert slept == [30] * 5

@@ -210,3 +210,61 @@ def test_a_midnight_start_is_an_all_day_event(sec):
     secretary.push()
     events = [v for k, v in dav.store.items() if "/calendar/" in k]
     assert len(events) == 1 and "DTSTART;VALUE=DATE:20991203" in events[0] and "T050000Z" not in events[0]
+
+
+def live(triage):
+    return sorted(triage.q("SELECT title, start FROM dav WHERE state NOT IN ('cancel','cancelled')"))
+
+
+def test_a_cancel_never_takes_out_someone_elses_appointment(sec):
+    triage, llm, _, _ = sec
+    for n, who, day in ((1, "Anna", "2099-01-10"), (2, "Ben", "2099-03-03")):
+        classify_and_record(triage, llm, "today", mail(n), events=ev("new", f"{who} dentist appointment", f"{day}T09:00"))
+    classify_and_record(triage, llm, "today", mail(3), events=ev("cancel", "Dentist appointment", ""))   # which one?
+    classify_and_record(triage, llm, "today", mail(4), events=ev("cancel", "Emma dentist appointment", "2099-05-01T09:00"))
+    assert len(live(triage)) == 2
+    classify_and_record(triage, llm, "today", mail(5), events=ev("cancel", "Anna dentist appointment", ""))
+    assert live(triage) == [("Ben dentist appointment", "2099-03-03T09:00")]
+    classify_and_record(triage, llm, "today", mail(6), events=ev("cancel", "Dentist visit", "2099-03-03T09:00"))   # its date says so
+    assert live(triage) == []
+
+
+def test_a_changed_flight_moves_the_right_leg_of_the_same_booking(sec):
+    triage, llm, _, _ = sec
+    classify_and_record(triage, llm, "today", mail(1), events=ev("new", "Flight Detroit to Denver", "2099-06-01T08:00")
+                        + ev("new", "Flight Denver to Detroit", "2099-06-08T18:00"))
+    change = ev("update", "Flight Detroit to Denver", "2099-06-01T10:30")
+    change[0]["old_start"] = "2099-06-01T08:00"
+    classify_and_record(triage, llm, "today", mail(2, "Schedule change", "<m1@ex>"), events=change)
+    assert live(triage) == [("Flight Denver to Detroit", "2099-06-08T18:00"), ("Flight Detroit to Denver", "2099-06-01T10:30")]
+
+
+def test_two_things_on_one_day_are_both_kept_but_a_reminder_is_not_a_second_event(sec):
+    triage, llm, _, _ = sec
+    for n, title in enumerate(("School concert", "School picture day", "Picture day at school", "School concert")):
+        classify_and_record(triage, llm, "today", mail(n), events=ev("new", title, "2099-05-01"))
+    assert [t for t, _ in live(triage)] == ["School concert", "School picture day"]
+
+
+def test_control_characters_and_absurd_dates_never_reach_the_calendar(sec):
+    triage, llm, _, dav = sec
+    classify_and_record(triage, llm, "today", mail(1), events=ev("new", "Lunch\rATTENDEE:x\r\nBEGIN:VALARM", "2099-05-01T12:00")
+                        + ev("new", "Forever", "9999-12-31T23:59"))
+    assert secretary.push() == ""
+    (ics,) = events(dav)
+    assert "\r" not in ics.replace("\r\n", "") and "\nATTENDEE" not in ics and "\nBEGIN:VALARM" not in ics
+
+
+def test_an_event_the_server_refuses_is_given_up_and_the_deadman_stays_up(sec, monkeypatch):
+    triage, llm, _, _ = sec
+
+    class Bad(Exception):
+        code = 400
+
+    def refuse(*a, **k):
+        raise Bad("malformed")
+    classify_and_record(triage, llm, "today", mail(1), events=ev("new", "Lunch", "2099-05-01T12:00"))
+    monkeypatch.setattr(secretary, "_http", refuse)
+    for _ in range(30):
+        last = secretary.push()
+    assert last == "" and triage.q("SELECT state FROM dav") == [("failed",)]

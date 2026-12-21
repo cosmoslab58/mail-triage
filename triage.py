@@ -17,7 +17,6 @@ Usage:
 """
 import datetime as dt
 import hashlib
-import html
 import logging
 import os
 import re
@@ -38,6 +37,7 @@ from imapclient.exceptions import IMAPClientAbortError, LoginError
 from imapclient.imapclient import SENT
 
 import changes
+import htmltext
 import notifiers
 import providers
 import secretary
@@ -100,7 +100,10 @@ STARTED = time.time()
 DROPPED = (OSError, IMAPClientAbortError)   # the IMAP connection died: retry the message, do not record a failure
 LLM_FAILS_DOWN = 3       # this many classifier failures in a row and the dead-man reports down
 LLM_HEALTH = {"fails": 0, "error": ""}   # consecutive classifier failures and the last error's type
-PUSH_RETRY = (120, 600, 1800)   # a failed urgent push is tried again after 2, 10 and 30 min, then stays 'failed'
+PUSH_RETRY = (120, 600, *[1800] * 48)   # a failed urgent push is tried again after 2 and 10 min, then every 30 min for a day
+UNSORTED = "classifier unavailable"      # the reason on a row the model could not judge; it is asked again
+UNSORTED_FOR_S = 24 * 3600               # for this long
+UNSORTED_PUSH_S = 1800                   # still unsorted after this: tell the owner about the mail itself
 _retry_at = {}           # (account, msgid) -> earliest time of the next push retry (after a restart: at once)
 LOGIN_BACKOFF = (3600, 43200)   # a refused login is retried after 1 h, doubling to 12 h
 
@@ -202,8 +205,7 @@ def text_of(msg, limit):
         elif part.get_content_type() == "text/html" and htm is None:
             htm = payload
     if plain is None and htm:
-        htm = re.sub(r"(?is)<(script|style)\b.*?</\1>", " ", htm)
-        plain = html.unescape(re.sub(r"<[^>]+>", " ", htm))
+        plain = htmltext.flatten(htm)
     return re.sub(r"\s+", " ", plain or "").strip()[:limit]
 
 
@@ -615,14 +617,27 @@ class Account(threading.Thread):
                 out = classify(self.user, m, known, reply_to_me)
                 LLM_HEALTH["fails"] = 0
         except Exception as e:
-            # Fail open: unclassified mail stays in the inbox and shows up in the digest.
+            # Fail open: unclassified mail stays in the inbox and sort_unsorted() asks again.
             # Enough of these in a row and the dead-man reports down (an expired key, no credit).
             log.error("classify failed for %s: %s", m["msgid"], e)
             with _lock:
                 LLM_HEALTH["fails"] += 1
                 LLM_HEALTH["error"] = type(e).__name__
             out = {"tier": "today", "category": "unsorted", "summary": m["subject"][:90],
-                   "reason": "classifier unavailable", "phishing": False, "emergency": False}
+                   "reason": UNSORTED, "phishing": False, "emergency": False}
+        dest, notified = self.decide(m, out)
+        q("""INSERT OR IGNORE INTO messages (account,msgid,ts,sender,sender_name,subject,tier,category,
+             summary,reason,phishing,bulk,notified,applied,emergency) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+          self.user, m["msgid"], now().isoformat(), m["sender"], m["sender_name"], m["subject"],
+          out["tier"], out["category"], out["summary"], out["reason"], int(out["phishing"]), int(m["bulk"]),
+          notified, 0, int(out.get("emergency", False)))
+        self.finish(c, uid, m, out, dest)
+
+    def decide(self, m, out, notified=None):
+        """Settle the tier and push. Returns (topic folder, push state). `notified` is set when the
+        owner has already had a push for this mail (it could not be sorted for a while)."""
+        if out["reason"] == UNSORTED:
+            return None, notified   # stays in the inbox, where the retry looks for it
         # the rules catch mail that says so in its addresses or subject; the model catches the rest
         # (a board member writing from Gmail about region business, 2026-11-13)
         dest = topic_folder(m) or (out.get("folder") if out.get("folder") in (CFG.get("folders") or {}) else None)
@@ -632,27 +647,68 @@ class Account(threading.Thread):
             out["tier"] = "today"
             out["reason"] += f" (quiet: {dest})"
         cap_emergency(out)
-        tier = out["tier"]
         # Push and record first, touch the mailbox last: an IMAP connection that dropped while
         # the model was thinking must not cost an urgent push (8 lost that way by 2026-11-18).
-        notified = None
-        if tier == "now":
+        if out["tier"] == "now" and (not notified or out.get("emergency")):
             # quiet hours hold urgent mail till morning, but never an emergency
             held = in_quiet_hours() and not out.get("emergency")
             notified = "held" if held else ("sent" if push_now(self.user, m, out) else "retry1")
             if notified == "retry1":
                 _retry_at[(self.user, m["msgid"])] = time.time() + PUSH_RETRY[0]
-        q("""INSERT OR IGNORE INTO messages (account,msgid,ts,sender,sender_name,subject,tier,category,
-             summary,reason,phishing,bulk,notified,applied,emergency) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-          self.user, m["msgid"], now().isoformat(), m["sender"], m["sender_name"], m["subject"],
-          tier, out["category"], out["summary"], out["reason"], int(out["phishing"]), int(m["bulk"]),
-          notified, 0, int(out.get("emergency", False)))
-        log.info("%-5s %-28s %s | %s", tier.upper(), m["sender"][:28], m["subject"][:60], out["reason"])
+        return dest, notified
+
+    def finish(self, c, uid, m, out, dest):
+        """After the row is written: the log line, any calendar event, then the mailbox."""
+        log.info("%-5s %-28s %s | %s", out["tier"].upper(), m["sender"][:28], m["subject"][:60], out["reason"])
         try:
             secretary.record(self.spec, m, out)
         except Exception:
             log.exception("could not queue events for %s", m["msgid"])
-        self.file(c, uid, m["msgid"], tier, dest)
+        self.file(c, uid, m["msgid"], out["tier"], dest)
+
+    def sort_unsorted(self, c):
+        """Ask again about mail the model could not judge when it came (INBOX must be selected).
+        One failure stops the round: the model is still down. Mail from a person that is still
+        unsorted after half an hour is pushed as it is, once, so an urgent one is not missed."""
+        since = (now() - dt.timedelta(seconds=UNSORTED_FOR_S)).isoformat()
+        owed = q("""SELECT msgid, ts, notified, bulk, sender_name, subject FROM messages
+                    WHERE account=? AND reason=? AND corrected IS NULL AND ts > ? ORDER BY ts""",
+                 self.user, UNSORTED, since)
+        if not owed:
+            return
+        where = find_msgids(c, [r[0] for r in owed])
+        down = False
+        for msgid, ts, notified, bulk, sender_name, subject in owed:
+            if msgid not in where:   # read, filed or deleted by hand meanwhile
+                q("UPDATE messages SET reason='left the inbox before it was sorted' WHERE account=? AND msgid=?",
+                  self.user, msgid)
+                continue
+            if not down:
+                uid = where[msgid][0]
+                raw = next((v for k, v in (c.fetch([uid], ["BODY.PEEK[]<0.300000>"]).get(uid) or {}).items()
+                            if k.startswith(b"BODY[")), b"")
+                m = describe(raw, CFG["body_chars"])
+                known = bool(q("SELECT 1 FROM contacts WHERE addr=?", m["sender"]))
+                reply_to_me = any(q("SELECT 1 FROM sent_ids WHERE msgid=?", r) for r in m["refs"])
+                try:
+                    out = classify(self.user, m, known, reply_to_me)
+                    LLM_HEALTH["fails"] = 0
+                except Exception as e:
+                    log.error("classify failed again for %s: %s", msgid, e)
+                    down = True
+                else:
+                    dest, notified = self.decide(m, out, notified)
+                    q("""UPDATE messages SET tier=?, category=?, summary=?, reason=?, phishing=?, notified=?, emergency=?
+                         WHERE account=? AND msgid=?""", out["tier"], out["category"], out["summary"], out["reason"],
+                      int(out["phishing"]), notified, int(out.get("emergency", False)), self.user, msgid)
+                    self.finish(c, uid, m, out, dest)
+                    continue
+            if not notified and not bulk \
+                    and now() - dt.datetime.fromisoformat(ts) > dt.timedelta(seconds=UNSORTED_PUSH_S):
+                m = {"sender_name": sender_name, "subject": subject, "msgid": msgid}
+                if push_now(self.user, m, {"summary": "This email could not be sorted, so it is sent to you as it is.",
+                                           "reason": UNSORTED}):
+                    q("UPDATE messages SET notified='sent' WHERE account=? AND msgid=?", self.user, msgid)
 
     def file(self, c, uid, msgid, tier, dest, again=True):
         """The mailbox side of a decision that is already pushed and recorded: move or flag.
@@ -738,7 +794,7 @@ class Account(threading.Thread):
             if time.time() - self.last_contacts > 86400:
                 self.refresh_contacts(c)
             self.process_new(c)
-            self.failing_since = None
+            self.failing_since, self.alerted, self.healthy = None, False, True
             LAST_OK[self.user] = time.time()
             started = self.checked_at = time.time()
             while time.time() - started < RECONNECT_S:
@@ -750,6 +806,7 @@ class Account(threading.Thread):
                 pass
 
     checked_at = 0.0   # when process_new last ran
+    healthy = False    # this session read the inbox, so a drop after it starts the waits from the bottom
 
     def cycle(self, c):
         """One IDLE round: wait up to IDLE_S; on news file it, tell front ends (changes) and plan a
@@ -762,6 +819,7 @@ class Account(threading.Thread):
         if news or now_s - self.checked_at >= SAFETY_S:
             self.process_new(c)
             self.checked_at = now_s
+        self.sort_unsorted(c)
         if news:
             self.corrections_due = min(self.corrections_due or now_s + CORRECTIONS_AFTER_S, now_s + CORRECTIONS_AFTER_S)
         due = self.corrections_due is not None and now_s >= self.corrections_due
@@ -785,6 +843,8 @@ class Account(threading.Thread):
                 self.alerted = False
             except Exception as e:
                 log.error("session error: %s: %s", type(e).__name__, e)
+                if self.healthy:
+                    backoff, login_backoff, self.healthy = 30, LOGIN_BACKOFF[0], False
                 self.failing_since = self.failing_since or time.time()
                 if isinstance(e, LoginError) and "[UNAVAILABLE]" not in str(e):
                     # The server refused the password. Asking again every few minutes changes

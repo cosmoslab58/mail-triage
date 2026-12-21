@@ -47,7 +47,6 @@ from __future__ import annotations
 
 import datetime as dt
 import hmac
-import html
 import json
 import logging
 import os
@@ -64,6 +63,7 @@ from urllib.parse import parse_qs, urlparse
 from imapclient.imapclient import ALL, JUNK, SENT
 
 import changes
+import htmltext
 import reads
 import unsubscribe as unsub
 
@@ -363,9 +363,6 @@ def move(account, msgid, dest, connect=None):
         return {"ok": True, "moved_from": found_in, "moved_to": target}
 
 
-_ANCHOR = re.compile(r"(?is)<a\b[^>]*?\bhref\s*=\s*[\"']?(https?://[^\"'\s>]+)[^>]*>(.*?)</a>")
-
-
 def readable(msg, limit=100_000, links=False):
     """The message as plain text with its line breaks: the text part, else the HTML flattened.
     With `links` an HTML link keeps its address as [label](url), so the Mail app can make it
@@ -388,14 +385,7 @@ def readable(msg, limit=100_000, links=False):
         elif part.get_content_type() == "text/html" and htm is None:
             htm = payload
     if not (plain or "").strip() and htm:
-        htm = re.sub(r"(?is)<(script|style|head)\b.*?</\1>", " ", htm)
-        if links:
-            def anchor(m):
-                label = re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", m.group(2)))).strip()
-                return f" [{label.replace(']', ')')}]({html.unescape(m.group(1))}) " if label else " "
-            htm = _ANCHOR.sub(anchor, htm)
-        htm = re.sub(r"(?i)<br\s*/?>|</(p|div|tr|li|h[1-6]|table)>", "\n", htm)
-        plain = html.unescape(re.sub(r"<[^>]+>", " ", htm))
+        plain = htmltext.flatten(htm, breaks=True, links=links)
     text = re.sub(r"[ \t\xa0]+", " ", (plain or "").replace("\r\n", "\n"))
     text = re.sub(r"\n[ ]+", "\n", text)
     return re.sub(r"\n{3,}", "\n\n", text).strip()[:limit]

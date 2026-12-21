@@ -70,7 +70,7 @@ def schema_fields(owner):
                    "for or clearly expected at, with a date in the email. Not sales or marketing events, "
                    "not deadlines. Usually empty.",
                    "items": {"type": "object", "additionalProperties": False,
-                             "required": ["change", "title", "start", "end", "location"],
+                             "required": ["change", "title", "start", "end", "location", "old_start"],
                              "properties": {
                                  "change": {"type": "string", "enum": ["new", "update", "cancel"],
                                             "description": "new booking; update = an existing one moved or "
@@ -78,6 +78,9 @@ def schema_fields(owner):
                                  "title": {"type": "string", "description": "under 60 characters"},
                                  "start": {"type": "string", "description":
                                            "local time YYYY-MM-DDTHH:MM, or YYYY-MM-DD if all day"},
+                                 "old_start": {"type": "string", "description":
+                                               "update or cancel only: when the booking WAS, same format, if the "
+                                               "email says; else empty"},
                                  "end": {"type": "string", "description": "same format, or empty"},
                                  "location": {"type": "string", "description": "address or place, or empty"}}}},
     }
@@ -126,7 +129,8 @@ def record_event(account, m, refs, ev, note, link):
     if change in ("update", "cancel"):
         # a change, like a cancel, must come from the same conversation or sender: otherwise any
         # email could move a similarly titled event (backend review M6, 2026-12-03)
-        target = find_event(account, m["sender"], refs, title, anyone=False)
+        old = _when(ev.get("old_start")) or (start if change == "cancel" else "")
+        target = find_event(account, m["sender"], refs, title, anyone=False, old=old)
         if target and change == "cancel":
             set_state(target["uid"], "cancel" if target["state"] in ("sent", "dirty") else "cancelled")
             log.info("cancelling event: %s", target["title"])
@@ -166,21 +170,46 @@ def _words(s):
     return {w for w in s.lower().replace(":", " ").split() if len(w) > 2}
 
 
-def find_event(account, sender, refs, title, anyone=True):
-    """The event a change notice is about: same conversation, else same sender with a similar title,
-    else (unless anyone=False) any upcoming event with a clearly similar title."""
+def find_event(account, sender, refs, title, anyone=True, old=""):
+    """The event a change notice is about, or None when it is not clear which one: changing nothing
+    is better than changing the wrong appointment (2026-12-21: cancelling one dentist visit took
+    out another from the same office). Looks in the same conversation, else at the same sender's
+    similar titles, else (unless anyone=False) at any clearly similar title. `old` is when the
+    booking was, if the email says; it decides between similar ones."""
     live = [r for r in rows("kind='event' AND state IN ('new','sent','dirty') AND start>=?",
                             triage.now().date().isoformat())]
-    by_thread = [r for r in live if r["account"] == account and refs & set((r["msgids"] or "").split())]
-    if by_thread:
-        return by_thread[-1]
     words = _words(title)
+
+    def overlap(r):
+        theirs = _words(r["title"])
+        return len(words & theirs) / (len(words | theirs) or 1)
 
     def similar(r, share):
         theirs = _words(r["title"])
         return bool(words & theirs) and len(words & theirs) >= share * min(len(words), len(theirs))
-    return next((r for r in reversed(live) if same_sender(r, sender) and similar(r, 0.34)), None) \
-        or (next((r for r in reversed(live) if similar(r, 0.6)), None) if anyone else None)
+
+    def pick(found, sure=False):
+        """`sure`: the conversation already says it is one of these."""
+        if old:
+            dated = [r for r in found if r.get("start", "")[:10] == old[:10]]
+            if len(dated) == 1:
+                return dated[0]
+            found = dated or found
+        if not sure and not (old and dated):   # each title has a word the other lacks ("Anna"/"Ben"): two bookings
+            found = [r for r in found if words <= _words(r["title"]) or _words(r["title"]) <= words]
+        best = sorted(found, key=overlap, reverse=True)
+        if len(best) > 1 and overlap(best[0]) == overlap(best[1]):
+            log.warning("a change to %r fits %d events; none changed", title, len(best))
+            return None
+        return best[0] if best else None
+
+    by_thread = [r for r in live if r["account"] == account and refs & set((r["msgids"] or "").split())]
+    if by_thread:
+        return pick(by_thread, sure=True)
+    same = [r for r in live if same_sender(r, sender) and similar(r, 0.34)]
+    if same:
+        return pick(same)
+    return pick([r for r in live if similar(r, 0.6)]) if anyone else None
 
 
 def _when(s):
@@ -188,8 +217,10 @@ def _when(s):
     s = (s or "").strip()
     try:
         if len(s) == 10:
-            return dt.date.fromisoformat(s).isoformat()
-        return dt.datetime.fromisoformat(s[:16]).strftime("%Y-%m-%dT%H:%M")
+            when = dt.date.fromisoformat(s).isoformat()
+        else:
+            when = dt.datetime.fromisoformat(s[:16]).strftime("%Y-%m-%dT%H:%M")
+        return when if "1970" < when[:4] < "2200" else ""   # year 9999 overflows the end time
     except ValueError:
         return ""
 
@@ -199,19 +230,24 @@ def _past(start):
 
 
 def duplicate_event(title, start):
-    """The same booking tends to arrive three times: confirmation, reminder, change notice."""
-    words = set(title.lower().split())
+    """The same booking tends to arrive three times: confirmation, reminder, change notice. Two
+    different things on one day ("School concert", "School picture day") share some words too, so
+    a day without a time needs more than half of them."""
+    words = _words(title)
+    need = 0.5 if len(start) > 10 else 0.51
     for (other,) in triage.q("SELECT title FROM dav WHERE kind='event' AND start=? AND state!='cancelled'", start):
-        theirs = set(other.lower().split())
-        if words & theirs and len(words & theirs) * 2 >= min(len(words), len(theirs)):
+        theirs = _words(other)
+        if words & theirs and len(words & theirs) >= need * min(len(words), len(theirs)):
             return True
-    return False
+    return title.strip().lower() in {o.strip().lower() for (o,) in triage.q(
+        "SELECT title FROM dav WHERE kind='event' AND start=? AND state!='cancelled'", start)}
 
 
 # ---------------------------------------------------------------- iCalendar
 
 def _esc(s):
-    return (s or "").replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,").replace("\n", "\\n")
+    s = re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", " ", (s or "").replace("\r\n", "\n"))   # a control character breaks the file
+    return s.replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,").replace("\n", "\\n")
 
 
 def _fold(line):
@@ -319,6 +355,15 @@ def _ok(status, what):
         raise RuntimeError(f"{what}: HTTP {status}")
 
 
+REFUSED = {}   # uid -> times in a row the server refused this one event
+
+
+def refused(e):
+    """The event itself is the problem (it cannot be written, or the server calls it malformed),
+    not the network, the login or the server."""
+    return isinstance(e, (ValueError, OverflowError)) or getattr(e, "code", None) in (400, 409, 415, 422)
+
+
 def push():
     """Send what changed. One bad row is logged and retried next round; it never holds up the
     others. Returns the last error, or '' when everything went through."""
@@ -346,8 +391,13 @@ def push():
                     _ok(status, "DELETE")
                 set_state(row["uid"], "cancelled", row["updated"])
         except Exception as e:
+            log.error("caldav event %r failed: %s: %s", row["title"], type(e).__name__, e)
+            REFUSED[row["uid"]] = REFUSED.get(row["uid"], 0) + 1 if refused(e) else 0
+            if REFUSED[row["uid"]] >= 30:   # half an hour: it is this event, not the server
+                set_state(row["uid"], "failed", row["updated"])
+                log.error("caldav event %r given up", row["title"])
+                continue
             error = f"{type(e).__name__}: {e}"
-            log.error("caldav event %r failed: %s", row["title"], error)
     return error
 
 
