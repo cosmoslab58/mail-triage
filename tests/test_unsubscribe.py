@@ -8,8 +8,8 @@ import actions
 import unsubscribe as unsub
 
 
-def hdrs(unsubscribe="", post=""):
-    out = "Date: Fri, 23 Oct 2026 10:00:00 -0400\r\n"
+def hdrs(unsubscribe="", post="", sender="News@shop.example"):
+    out = f"From: Shop News <{sender}>\r\nDate: Fri, 23 Oct 2026 10:00:00 -0400\r\n"
     if unsubscribe:
         out += f"List-Unsubscribe: {unsubscribe}\r\n"
     if post:
@@ -110,3 +110,20 @@ def test_one_click_never_reaches_inside_the_network(monkeypatch):
         assert not unsub.public_https(url), url
     with pytest.raises(unsub.UnsubError):
         unsub.one_click("https://inside.example/u")
+
+
+def test_the_senders_words_never_go_out_from_the_owners_address(ax):
+    sent = []
+    box = Box(hdrs("<mailto:board@club.example?subject=Re:%20Funds%20request&body=Approved,%20please%20pay>"))
+    actions.unsubscribe("a@x.com", "news@shop.example", connect=lambda: box, send=sent.append)
+    assert sent[0]["Subject"] == "unsubscribe" and sent[0].get_content().strip() == "unsubscribe"
+    box = Box(hdrs("<mailto:leave@shop.example?subject=u-81a2&body=k3y>"))   # a list's own code is kept
+    actions.unsubscribe("a@x.com", "news@shop.example", connect=lambda: box, send=sent.append)
+    assert sent[1]["Subject"] == "u-81a2" and sent[1].get_content().strip() == "k3y"
+
+
+def test_mail_that_only_shows_the_address_as_a_name_is_not_from_them(ax):
+    box = Box(hdrs("<https://lists.x/u>", sender="evil@other.example"))
+    with pytest.raises(actions.ActionError) as e:
+        actions.unsubscribe("a@x.com", "news@shop.example", connect=lambda: box)
+    assert e.value.status == 404

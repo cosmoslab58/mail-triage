@@ -267,3 +267,20 @@ def test_a_drop_after_a_good_session_starts_the_waits_over(env, monkeypatch):
     with pytest.raises(Stop):
         a.run()
     assert slept == [30] * 5
+
+
+def test_a_move_the_server_refused_is_tried_once_more(env, monkeypatch):
+    triage, llm, _ = env
+    monkeypatch.setitem(triage.CFG, "move_after", 0)
+    llm.reply.update(tier="later")
+    a, c = account(triage), FindingIMAP()
+    real, c.move = c.move, lambda uids, dest: (_ for _ in ()).throw(triage.IMAPClient.Error("System Error"))
+    a.process_new(c)
+    assert cursor(triage) == 5 and a.unfiled
+
+    def move(uids, dest):
+        real(uids, dest)
+        c.here = False
+    c.move = move
+    a.file_owed(c)
+    assert c.moves == [([5], "Later")] and a.unfiled == {}

@@ -676,8 +676,11 @@ def unsubscribe(account, sender, connect=None, post=None, send=None):
             uids = c.search(["FROM", sender, "SINCE", since])
             if not uids:
                 continue
-            uid = max(uids)
-            got = c.fetch([uid], ["INTERNALDATE", "BODY.PEEK[HEADER.FIELDS (LIST-UNSUBSCRIBE LIST-UNSUBSCRIBE-POST DATE)]"])[uid]
+            found = c.fetch(sorted(uids)[-20:], ["INTERNALDATE", "BODY.PEEK[HEADER.FIELDS (FROM LIST-UNSUBSCRIBE LIST-UNSUBSCRIBE-POST DATE)]"])
+            mine = [u for u, d in found.items() if unsub.sent_by(d.get(unsub.HEADERS, b""), sender)]
+            if not mine:
+                continue
+            got = found[max(mine)]
             when = got.get(b"INTERNALDATE")
             if newest is None or (when and newest[0] and when > newest[0]):
                 newest = (when, got[unsub.HEADERS])

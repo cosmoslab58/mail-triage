@@ -23,11 +23,12 @@ import urllib.error
 import urllib.request
 from email.message import EmailMessage
 from email.parser import BytesHeaderParser
+from email.utils import parseaddr
 from urllib.parse import parse_qs, unquote, urlparse
 
 log = logging.getLogger("unsubscribe")
 SENDER = re.compile(r"[^\s<>@\"()\\,;:]{1,200}@[A-Za-z0-9.-]{1,200}")
-HEADERS = b"BODY[HEADER.FIELDS (LIST-UNSUBSCRIBE LIST-UNSUBSCRIBE-POST DATE)]"
+HEADERS = b"BODY[HEADER.FIELDS (FROM LIST-UNSUBSCRIBE LIST-UNSUBSCRIBE-POST DATE)]"
 
 
 class UnsubError(Exception):
@@ -40,6 +41,11 @@ def check_sender(sender):
     if not isinstance(sender, str) or not SENDER.fullmatch(sender):
         raise UnsubError(400, "not an email address")
     return sender.lower()
+
+
+def sent_by(raw_headers: bytes, sender: str) -> bool:
+    """The message's own From address is `sender` (an IMAP FROM search also matches display names)."""
+    return parseaddr(str(BytesHeaderParser().parsebytes(raw_headers).get("From", "")))[1].lower() == sender
 
 
 def options(raw_headers: bytes) -> dict:
@@ -91,6 +97,14 @@ def one_click(url: str, opener=None) -> int:
         raise UnsubError(502, f"couldn't reach the sender: {e}") from None
 
 
+def _plain(text, limit):
+    """The sender's own wording only if it is a bare code or plainly an unsubscribe request: this goes out
+    from the owner's address, so it must never say something else ("Approved, please pay")."""
+    text = " ".join((text or "").split())
+    ok = len(text) <= limit and (" " not in text or re.match(r"(?i)(unsubscribe|remove|opt[ -]?out)\b", text))
+    return text if text and ok else "unsubscribe"
+
+
 def by_email(spec: dict, mailto: str, send=None) -> str:
     """Send the unsubscribe email the mailto: link describes, from the account it came to."""
     u = urlparse(mailto)
@@ -100,8 +114,9 @@ def by_email(spec: dict, mailto: str, send=None) -> str:
     q = {k.lower(): v[0] for k, v in parse_qs(u.query).items()}
     msg = EmailMessage()
     msg["From"], msg["To"] = spec["user"], to
-    msg["Subject"] = re.sub(r"[\r\n]", " ", q.get("subject") or "unsubscribe")[:200]
-    msg.set_content((q.get("body") or "unsubscribe")[:2000])
+    msg["Subject"] = _plain(q.get("subject"), 200)
+    body = (q.get("body") or "").strip()
+    msg.set_content(body if re.fullmatch(r"\S{1,200}", body) else "unsubscribe")   # a list's code, or nothing of theirs
     if send:
         send(msg)
         return to
