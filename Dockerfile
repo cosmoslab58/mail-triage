@@ -1,4 +1,4 @@
-FROM python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
+FROM python:3.13-slim@sha256:608ead88b4be5e5f73e861b3fc7cc07076c9565a907051140a252e4d7be36534
 LABEL org.opencontainers.image.source=https://github.com/cosmoslab58/mail-triage \
       org.opencontainers.image.description="An LLM decides which of your emails get to interrupt you" \
       org.opencontainers.image.licenses=MIT
