@@ -380,13 +380,13 @@ h11==0.16.0 ; sys_platform != 'emscripten' \
     --hash=sha256:4e35b956cf45792e4caa5885e69fba00bdbc6ffafbfa020300e549b208ee5ff1 \
     --hash=sha256:63cf8bbe7522de3bf65932fda1d9c2772064ffb3dae62d55932da54b31cb6c86
     # via httpcore2
-httpcore2==2.18.2 ; sys_platform != 'emscripten' \
-    --hash=sha256:a794e9d7aecebfa87b67cb0d1b4db07eb307ffb7775c6c95c7f9de2e7b1c791d \
-    --hash=sha256:cd1679a427a9ae15145b8c5489d38f1a2e3eaf800c6172ad5047c4eb0fececf9
+httpcore2==2.18.4 ; sys_platform != 'emscripten' \
+    --hash=sha256:e9f94085143ae194800c2bc0278a4be9e313cab3924ee456471f3fd05145cc4e \
+    --hash=sha256:f8f285fb4c43aa6225502cedc15e12f0f92f1e1db336299f0e2992df9a925458
     # via httpx2
-httpx2==2.18.2 \
-    --hash=sha256:2efbda213d2f2d3dc92516b7269b18f038fde2abdaaec9a57f14fa169fee22db \
-    --hash=sha256:fd5a5442460e9ee9ca8c20cb8a804353a6405b53ede0deb63eecc530e357acc9
+httpx2==2.18.4 \
+    --hash=sha256:4927c24567c854a0dc8b36fdfad0c112145d201b6471da55e033bb12a1a7f689 \
+    --hash=sha256:7004a5b106745b48a99065df79d62b7718a5ae8808e50ed2dfc11b0609972e19
     # via
     #   anthropic
     #   google-genai
@@ -402,9 +402,9 @@ idna==3.22 \
     #   anyio
     #   httpx2
     #   requests
-imapclient==4.3.0 \
-    --hash=sha256:71c9cb3e8ee0835bcae79b49c9059ef26901a308c94261f7a7002bd76ada5ad8 \
-    --hash=sha256:8341a0db668ab0aa5aad4b0526d059d0e21f03b0a943c4bb6d01083518eaaed2
+imapclient==5.0.0 \
+    --hash=sha256:1d6cd2dc510028dd03b0d107244b2154ffb73d5e70012e04bcdb4164697ef6d6 \
+    --hash=sha256:2bd3421fc74ac84128b60bf5debac6e0b52c394ea698fdb30aef52acd4579e31
     # via -r requirements.in
 jiter==0.21.0 \
     --hash=sha256:052e8b126559fd43161285d5f0da262fe110a1e78c633ffcf465eda26d949899 \
